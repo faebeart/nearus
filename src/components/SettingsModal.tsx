@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import {
+  Bell,
   Check,
   Copy,
   Database,
   Download,
   EyeOff,
+  LocateFixed,
   LogOut,
+  MapPin,
+  Plus,
+  Search,
   Smartphone,
+  Trash2,
   User,
   X,
   Zap,
@@ -14,15 +20,21 @@ import {
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
+  PLACE_PRESETS,
   type CircleMember,
+  type SavedPlace,
   type Session,
   type SupabaseConfig,
 } from '../types';
+import { forwardGeocode } from '../lib/geo';
+import { getVapidPublicKey, isPushSupported } from '../lib/push';
 import type { PwaInstallState } from '../hooks/usePwaInstall';
 
 interface SettingsModalProps {
   session: Session;
   self: CircleMember | undefined;
+  places: SavedPlace[];
+  pushEnabled: boolean;
   supabaseConfig: SupabaseConfig | null;
   pwa: PwaInstallState;
   onUpdateProfile: (updates: {
@@ -32,6 +44,16 @@ interface SettingsModalProps {
     isSharing?: boolean;
     statusNote?: string;
   }) => Promise<void>;
+  onSavePlace: (params: {
+    name: string;
+    emoji: string;
+    lat: number;
+    lng: number;
+    radiusM: number;
+    personal: boolean;
+  }) => Promise<void>;
+  onDeletePlace: (placeId: string) => Promise<void>;
+  onTogglePush: () => Promise<void>;
   onLeaveCircle: () => Promise<void>;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
   onClose: () => void;
@@ -41,9 +63,14 @@ interface SettingsModalProps {
 export function SettingsModal({
   session,
   self,
+  places,
+  pushEnabled,
   supabaseConfig,
   pwa,
   onUpdateProfile,
+  onSavePlace,
+  onDeletePlace,
+  onTogglePush,
   onLeaveCircle,
   onSaveSupabaseConfig,
   onClose,
@@ -56,11 +83,26 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  // Saved Places form state
+  const [showAddPlace, setShowAddPlace] = useState(false);
+  const [placeName, setPlaceName] = useState('Zuhause');
+  const [placeEmoji, setPlaceEmoji] = useState('🏠');
+  const [placePersonal, setPlacePersonal] = useState(true);
+  const [placeRadius, setPlaceRadius] = useState(120);
+  const [placeAddress, setPlaceAddress] = useState('');
+  const [placeCoords, setPlaceCoords] = useState<{ lat: number; lng: number; label: string } | null>(
+    null
+  );
+  const [placeBusy, setPlaceBusy] = useState(false);
 
   const [sbUrl, setSbUrl] = useState(supabaseConfig?.url ?? '');
   const [sbKey, setSbKey] = useState(supabaseConfig?.anonKey ?? '');
 
   const isSharing = self?.is_sharing ?? true;
+  const pushSupported = isPushSupported();
+  const hasVapid = Boolean(getVapidPublicKey());
 
   const shortcutEndpoint = supabaseConfig
     ? `${supabaseConfig.url}/rest/v1/rpc/update_my_location`
@@ -117,6 +159,92 @@ export function SettingsModal({
     }
   };
 
+  const handleSearchPlaceAddress = async () => {
+    if (placeAddress.trim().length < 3) {
+      onToast('Gib eine Adresse oder Stadt ein.', 'warning');
+      return;
+    }
+    setPlaceBusy(true);
+    try {
+      const found = await forwardGeocode(placeAddress);
+      if (!found) {
+        onToast('Adresse nicht gefunden.', 'warning');
+        return;
+      }
+      setPlaceCoords(found);
+    } finally {
+      setPlaceBusy(false);
+    }
+  };
+
+  const handleUseMyLocationForPlace = () => {
+    if (self?.lat !== null && self?.lng !== null && self) {
+      setPlaceCoords({ lat: self.lat, lng: self.lng, label: 'Mein aktueller Standort' });
+      return;
+    }
+    if (!navigator.geolocation) {
+      onToast('GPS nicht verfügbar.', 'error');
+      return;
+    }
+    setPlaceBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setPlaceCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          label: 'Aktueller Standort',
+        });
+        setPlaceBusy(false);
+      },
+      () => {
+        onToast('Standort konnte nicht abgerufen werden.', 'error');
+        setPlaceBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 12_000 }
+    );
+  };
+
+  const handleSavePlace = async () => {
+    if (!placeName.trim()) {
+      onToast('Bitte gib dem Ort einen Namen.', 'warning');
+      return;
+    }
+    if (!placeCoords) {
+      onToast('Bitte suche eine Adresse oder nutze deinen Standort.', 'warning');
+      return;
+    }
+    setPlaceBusy(true);
+    try {
+      await onSavePlace({
+        name: placeName.trim(),
+        emoji: placeEmoji,
+        lat: placeCoords.lat,
+        lng: placeCoords.lng,
+        radiusM: placeRadius,
+        personal: placePersonal,
+      });
+      setShowAddPlace(false);
+      setPlaceAddress('');
+      setPlaceCoords(null);
+      onToast(`${placeEmoji} ${placeName.trim()} gespeichert!`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Ort konnte nicht gespeichert werden.', 'error');
+    } finally {
+      setPlaceBusy(false);
+    }
+  };
+
+  const handlePushClick = async () => {
+    setPushBusy(true);
+    try {
+      await onTogglePush();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Push-Fehler', 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
@@ -152,6 +280,214 @@ export function SettingsModal({
           </div>
         </div>
 
+        {/* Saved Favorite Places */}
+        <div className="settings-section">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h3 className="section-title">
+              <MapPin size={13} /> Lieblingsorte
+            </h3>
+            <button
+              type="button"
+              className="text-btn"
+              style={{ fontSize: '12.5px', padding: '2px 6px' }}
+              onClick={() => setShowAddPlace((v) => !v)}
+            >
+              <Plus size={14} /> {showAddPlace ? 'Schließen' : 'Hinzufügen'}
+            </button>
+          </div>
+
+          {places.length === 0 && !showAddPlace && (
+            <p className="helper-text">
+              Speichere z. B. <strong>Zuhause</strong>, <strong>Arbeit</strong> oder{' '}
+              <strong>Uni</strong> — dann steht der Name direkt unter dem Kontakt statt der
+              Straße.
+            </p>
+          )}
+
+          {places.length > 0 && (
+            <div className="places-list">
+              {places.map((p) => (
+                <div key={p.id} className="place-item">
+                  <span className="place-item-emoji">{p.emoji}</span>
+                  <div className="place-item-meta">
+                    <div className="place-item-name">{p.name}</div>
+                    <div className="place-item-sub">
+                      {p.owner_member_id ? 'Persönlich' : 'Geteilt'} · {p.radius_m} m Radius
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-close"
+                    style={{ width: '30px', height: '30px' }}
+                    aria-label={`${p.name} löschen`}
+                    onClick={() => void onDeletePlace(p.id)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {showAddPlace && (
+            <div className="add-place-form">
+              <div className="preset-row">
+                {PLACE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    className={`preset-chip ${placeName === preset.name ? 'active' : ''}`}
+                    onClick={() => {
+                      setPlaceName(preset.name);
+                      setPlaceEmoji(preset.emoji);
+                      setPlacePersonal(preset.personal);
+                    }}
+                  >
+                    {preset.emoji} {preset.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="code-input-row">
+                <input
+                  className="text-input"
+                  style={{ width: '58px', textAlign: 'center', fontSize: '18px' }}
+                  value={placeEmoji}
+                  onChange={(e) => setPlaceEmoji(e.target.value.slice(0, 4))}
+                  aria-label="Ort Emoji"
+                />
+                <input
+                  className="text-input"
+                  placeholder="Ortsname (z. B. Zuhause)"
+                  value={placeName}
+                  onChange={(e) => setPlaceName(e.target.value)}
+                  maxLength={40}
+                />
+              </div>
+
+              <div className="toggle-row">
+                <span className="helper-text">
+                  {placePersonal
+                    ? 'Persönlich (für andere: „DeinName\'s Zuhause“)'
+                    : 'Geteilter Ort (für alle gleich)'}
+                </span>
+                <button
+                  type="button"
+                  className={`switch ${placePersonal ? 'on' : ''}`}
+                  onClick={() => setPlacePersonal((v) => !v)}
+                  role="switch"
+                  aria-checked={placePersonal}
+                  aria-label="Persönlicher Ort"
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="place-radius">
+                  <span>Erkennungs-Radius</span>
+                  <span>{placeRadius} m</span>
+                </label>
+                <input
+                  id="place-radius"
+                  type="range"
+                  min={60}
+                  max={300}
+                  step={10}
+                  value={placeRadius}
+                  onChange={(e) => setPlaceRadius(Number(e.target.value))}
+                />
+              </div>
+
+              <div className="code-input-row">
+                <input
+                  className="text-input"
+                  placeholder="Adresse suchen…"
+                  value={placeAddress}
+                  onChange={(e) => setPlaceAddress(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="action-btn"
+                  style={{ padding: '0 13px', flexShrink: 0 }}
+                  onClick={() => void handleSearchPlaceAddress()}
+                  disabled={placeBusy}
+                  aria-label="Adresse suchen"
+                >
+                  <Search size={15} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="secondary-cta"
+                onClick={handleUseMyLocationForPlace}
+                disabled={placeBusy}
+              >
+                <LocateFixed size={14} /> Meinen aktuellen Standort nutzen
+              </button>
+
+              {placeCoords && (
+                <div className="home-picked-pill">
+                  <span>
+                    ✓ {placeCoords.label}
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="action-btn primary"
+                onClick={() => void handleSavePlace()}
+                disabled={placeBusy || !placeCoords}
+              >
+                {placeBusy ? 'Speichere…' : 'Ort speichern'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Web Push Notifications */}
+        <div className="settings-section">
+          <h3 className="section-title">
+            <Bell size={13} /> Push-Benachrichtigungen
+          </h3>
+          {session.mode === 'demo' ? (
+            <p className="helper-text">
+              Push-Mitteilungen funktionieren in deinem Live-Circle mit Supabase.
+            </p>
+          ) : !pushSupported ? (
+            <p className="helper-text">
+              Auf dem iPhone bitte NearUs zuerst über <strong>Teilen → Zum Home-Bildschirm</strong>{' '}
+              installieren (ab iOS 16.4 verfügbar).
+            </p>
+          ) : !hasVapid ? (
+            <p className="helper-text">
+              Noch nicht aktiviert. Lege einmalig <code>VAPID</code>-Keys und die Edge Function{' '}
+              <code>send-push</code> an (Anleitung in der <code>README.md</code>).
+            </p>
+          ) : (
+            <div className="toggle-row">
+              <div>
+                <div style={{ fontWeight: 650, fontSize: '14.5px' }}>
+                  Wave &amp; Ping Push
+                </div>
+                <div className="helper-text">
+                  Android: 3 Quick-Reply-Buttons direkt in der Mitteilung ohne App zu öffnen.
+                  iPhone: öffnet beim Tippen direkt die 1-Tap-Antwortleiste.
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`switch ${pushEnabled ? 'on' : ''}`}
+                disabled={pushBusy}
+                onClick={() => void handlePushClick()}
+                role="switch"
+                aria-checked={pushEnabled}
+                aria-label="Push-Benachrichtigungen umschalten"
+              />
+            </div>
+          )}
+        </div>
+
         {/* Profile */}
         <div className="settings-section">
           <h3 className="section-title">
@@ -176,7 +512,7 @@ export function SettingsModal({
             <input
               id="settings-note"
               className="text-input"
-              placeholder="e.g. On my way home, At the gym"
+              placeholder="e.g. Unterwegs, Im Gym"
               value={statusNote}
               onChange={(e) => setStatusNote(e.target.value)}
               maxLength={120}

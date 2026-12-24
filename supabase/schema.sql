@@ -2,18 +2,8 @@
 -- NearUs — Private Location Sharing Schema for Supabase
 -- ============================================================================
 -- Run this entire file once in your Supabase project's SQL Editor.
--- It is idempotent and safe to re-run.
---
--- Security model:
---   * Row Level Security (RLS) is enabled on both tables with NO direct
---     anonymous table policies. Clients cannot select/insert/update/delete
---     tables directly.
---   * All access goes through SECURITY DEFINER RPC functions using
---     unpredictable 32-byte random device tokens.
---   * Invite codes are hashed with SHA-256 before storage.
---   * Other members' device_tokens are NEVER returned to clients.
---   * When a member enables Ghost Mode (is_sharing = false), their exact
---     coordinates are masked to NULL on the server for everyone else.
+-- It is idempotent and safe to re-run on an existing database (all existing
+-- circles and members are preserved).
 -- ============================================================================
 
 create extension if not exists pgcrypto with schema extensions;
@@ -48,15 +38,37 @@ create table if not exists public.members (
   created_at timestamptz not null default now()
 );
 
+-- New columns for Wave ("Anstupsen") & Web Push (safe on existing DBs)
+alter table public.members add column if not exists wave_emoji text;
+alter table public.members add column if not exists wave_from text;
+alter table public.members add column if not exists wave_at timestamptz;
+alter table public.members add column if not exists push_subscription jsonb;
+
+-- Saved favorite places ("Zuhause", "Arbeit", "Uni", "Gym", etc.)
+create table if not exists public.places (
+  id uuid primary key default gen_random_uuid(),
+  circle_id uuid not null references public.circles(id) on delete cascade,
+  owner_member_id uuid references public.members(id) on delete cascade,
+  name text not null check (char_length(trim(name)) between 1 and 40),
+  emoji text not null default '🏠',
+  lat double precision not null,
+  lng double precision not null,
+  radius_m integer not null default 120 check (radius_m between 40 and 1000),
+  created_at timestamptz not null default now()
+);
+
 create index if not exists idx_members_circle_id on public.members(circle_id);
 create index if not exists idx_members_device_token on public.members(device_token);
+create index if not exists idx_places_circle_id on public.places(circle_id);
 
 alter table public.circles enable row level security;
 alter table public.members enable row level security;
+alter table public.places enable row level security;
 
 -- Lock down direct table access from public roles
 revoke all on table public.circles from anon, authenticated;
 revoke all on table public.members from anon, authenticated;
+revoke all on table public.places from anon, authenticated;
 
 -- Helper: hash a normalized invite code with SHA-256
 create or replace function public._hash_invite_code(p_code text)
@@ -212,8 +224,9 @@ begin
 end;
 $$;
 
--- 3. Fetch all members in the caller's circle (never leaks device_tokens,
---    and masks coordinates server-side when another member pauses sharing)
+-- 3. Fetch all members in the caller's circle (never leaks device_tokens or
+--    push subscriptions; masks coordinates server-side in Ghost Mode)
+drop function if exists public.get_circle_members(text);
 create or replace function public.get_circle_members(
   p_device_token text
 )
@@ -236,6 +249,10 @@ returns table (
   last_updated_at timestamptz,
   ping_requested_at timestamptz,
   ping_requested_by text,
+  wave_emoji text,
+  wave_from text,
+  wave_at timestamptz,
+  has_push boolean,
   is_self boolean
 )
 language plpgsql
@@ -273,6 +290,10 @@ begin
     m.last_updated_at,
     case when m.id = v_caller.id then m.ping_requested_at else null end,
     case when m.id = v_caller.id then m.ping_requested_by else null end,
+    case when m.id = v_caller.id then m.wave_emoji else null end,
+    case when m.id = v_caller.id then m.wave_from else null end,
+    case when m.id = v_caller.id then m.wave_at else null end,
+    (m.push_subscription is not null) as has_push,
     (m.id = v_caller.id) as is_self
   from public.members m
   where m.circle_id = v_caller.circle_id
@@ -337,7 +358,7 @@ begin
 end;
 $$;
 
--- 5. Update caller's profile and Ghost Mode (is_sharing) setting
+-- 5. Update caller's profile, quick status note, and Ghost Mode setting
 create or replace function public.update_my_profile(
   p_device_token text,
   p_display_name text default null,
@@ -375,7 +396,8 @@ begin
   return jsonb_build_object(
     'ok', true,
     'member_id', v_member.id,
-    'is_sharing', v_member.is_sharing
+    'is_sharing', v_member.is_sharing,
+    'status_note', v_member.status_note
   );
 end;
 $$;
@@ -418,7 +440,236 @@ begin
 end;
 $$;
 
--- 7. Leave circle (and clean up empty circles automatically)
+-- 7. Wave ("Anstupsen") another member in the same circle
+create or replace function public.wave_member(
+  p_device_token text,
+  p_target_member_id uuid,
+  p_emoji text default '👋'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_caller public.members%rowtype;
+  v_updated uuid;
+  v_emoji text := coalesce(nullif(left(trim(p_emoji), 8), ''), '👋');
+begin
+  select * into v_caller
+  from public.members
+  where device_token = p_device_token;
+
+  if not found then
+    raise exception 'Invalid or expired device session';
+  end if;
+
+  update public.members
+  set
+    wave_emoji = v_emoji,
+    wave_from = v_caller.display_name,
+    wave_at = now()
+  where id = p_target_member_id
+    and circle_id = v_caller.circle_id
+  returning id into v_updated;
+
+  if v_updated is null then
+    raise exception 'Member not found in your circle';
+  end if;
+
+  return jsonb_build_object('ok', true, 'target_member_id', v_updated, 'emoji', v_emoji);
+end;
+$$;
+
+-- 8. Clear caller's incoming wave banner
+create or replace function public.clear_my_wave(
+  p_device_token text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  update public.members
+  set
+    wave_emoji = null,
+    wave_from = null,
+    wave_at = null
+  where device_token = p_device_token;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- 9. Saved places: list all places for caller's circle
+create or replace function public.get_circle_places(
+  p_device_token text
+)
+returns table (
+  id uuid,
+  circle_id uuid,
+  owner_member_id uuid,
+  name text,
+  emoji text,
+  lat double precision,
+  lng double precision,
+  radius_m integer,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_caller public.members%rowtype;
+begin
+  select * into v_caller
+  from public.members m
+  where m.device_token = p_device_token;
+
+  if not found then
+    raise exception 'Invalid or expired device session';
+  end if;
+
+  return query
+  select
+    p.id,
+    p.circle_id,
+    p.owner_member_id,
+    p.name,
+    p.emoji,
+    p.lat,
+    p.lng,
+    p.radius_m,
+    p.created_at
+  from public.places p
+  where p.circle_id = v_caller.circle_id
+  order by p.created_at asc;
+end;
+$$;
+
+-- 10. Saved places: create or update a place
+create or replace function public.upsert_place(
+  p_device_token text,
+  p_name text,
+  p_emoji text,
+  p_lat double precision,
+  p_lng double precision,
+  p_radius_m integer default 120,
+  p_personal boolean default false,
+  p_place_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_caller public.members%rowtype;
+  v_name text := trim(coalesce(p_name, ''));
+  v_emoji text := coalesce(nullif(left(trim(p_emoji), 8), ''), '📍');
+  v_radius integer := greatest(40, least(1000, coalesce(p_radius_m, 120)));
+  v_owner uuid;
+  v_place public.places%rowtype;
+begin
+  select * into v_caller
+  from public.members
+  where device_token = p_device_token;
+
+  if not found then
+    raise exception 'Invalid or expired device session';
+  end if;
+
+  if char_length(v_name) < 1 or char_length(v_name) > 40 then
+    raise exception 'Place name must be between 1 and 40 characters';
+  end if;
+
+  if p_lat is null or p_lng is null or p_lat < -90 or p_lat > 90 or p_lng < -180 or p_lng > 180 then
+    raise exception 'Invalid place coordinates';
+  end if;
+
+  v_owner := case when coalesce(p_personal, false) then v_caller.id else null end;
+
+  if p_place_id is not null then
+    update public.places
+    set
+      name = v_name,
+      emoji = v_emoji,
+      lat = p_lat,
+      lng = p_lng,
+      radius_m = v_radius,
+      owner_member_id = v_owner
+    where id = p_place_id
+      and circle_id = v_caller.circle_id
+    returning * into v_place;
+
+    if not found then
+      raise exception 'Place not found in your circle';
+    end if;
+  else
+    insert into public.places (circle_id, owner_member_id, name, emoji, lat, lng, radius_m)
+    values (v_caller.circle_id, v_owner, v_name, v_emoji, p_lat, p_lng, v_radius)
+    returning * into v_place;
+  end if;
+
+  return to_jsonb(v_place);
+end;
+$$;
+
+-- 11. Saved places: delete a place in caller's circle
+create or replace function public.delete_place(
+  p_device_token text,
+  p_place_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_caller public.members%rowtype;
+begin
+  select * into v_caller
+  from public.members
+  where device_token = p_device_token;
+
+  if not found then
+    raise exception 'Invalid or expired device session';
+  end if;
+
+  delete from public.places
+  where id = p_place_id
+    and circle_id = v_caller.circle_id;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- 12. Save or remove Web Push subscription for caller
+create or replace function public.save_push_subscription(
+  p_device_token text,
+  p_subscription jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  update public.members
+  set push_subscription = p_subscription
+  where device_token = p_device_token;
+
+  if not found then
+    raise exception 'Invalid or expired device session';
+  end if;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- 13. Leave circle (and clean up empty circles automatically)
 create or replace function public.leave_circle(
   p_device_token text
 )
@@ -456,4 +707,10 @@ grant execute on function public.get_circle_members(text) to anon, authenticated
 grant execute on function public.update_my_location(text, double precision, double precision, double precision, double precision, double precision, integer, boolean, text) to anon, authenticated;
 grant execute on function public.update_my_profile(text, text, text, text, boolean, text) to anon, authenticated;
 grant execute on function public.ping_member(text, uuid) to anon, authenticated;
+grant execute on function public.wave_member(text, uuid, text) to anon, authenticated;
+grant execute on function public.clear_my_wave(text) to anon, authenticated;
+grant execute on function public.get_circle_places(text) to anon, authenticated;
+grant execute on function public.upsert_place(text, text, text, double precision, double precision, integer, boolean, uuid) to anon, authenticated;
+grant execute on function public.delete_place(text, uuid) to anon, authenticated;
+grant execute on function public.save_push_subscription(text, jsonb) to anon, authenticated;
 grant execute on function public.leave_circle(text) to anon, authenticated;

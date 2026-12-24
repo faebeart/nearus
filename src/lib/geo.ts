@@ -1,4 +1,11 @@
-import type { Platform } from '../types';
+import type {
+  CircleMember,
+  MovementInfo,
+  Platform,
+  RouteMode,
+  RouteResult,
+  SavedPlace,
+} from '../types';
 
 const EARTH_RADIUS_M = 6371000;
 
@@ -29,6 +36,15 @@ export function formatDistance(meters: number): string {
   return `${Math.round(meters / 1000)} km`;
 }
 
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const mins = Math.max(1, Math.round(seconds / 60));
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `${hrs} h` : `${hrs} h ${rem} min`;
+}
+
 export function formatRelativeTime(iso: string | null, nowMs = Date.now()): string {
   if (!iso) return 'Waiting for GPS…';
   const ts = new Date(iso).getTime();
@@ -49,6 +65,67 @@ export function isFreshLive(iso: string | null, nowMs = Date.now()): boolean {
   const ts = new Date(iso).getTime();
   if (!Number.isFinite(ts)) return false;
   return nowMs - ts < 120_000;
+}
+
+export function describeMovement(
+  speedMps: number | null,
+  lastUpdatedAt: string | null,
+  nowMs = Date.now()
+): MovementInfo | null {
+  if (speedMps === null || !Number.isFinite(speedMps) || speedMps < 0) return null;
+  if (!lastUpdatedAt) return null;
+  const ts = new Date(lastUpdatedAt).getTime();
+  if (!Number.isFinite(ts) || nowMs - ts > 3 * 60 * 1000) return null;
+
+  const kmh = Math.round(speedMps * 3.6);
+  if (speedMps < 0.7) {
+    return { kind: 'stationary', kmh: 0, emoji: '🧍', label: 'Steht' };
+  }
+  if (kmh <= 8) {
+    return { kind: 'walking', kmh, emoji: '🚶', label: `${kmh} km/h` };
+  }
+  if (kmh <= 25) {
+    return { kind: 'cycling', kmh, emoji: '🚲', label: `${kmh} km/h` };
+  }
+  return { kind: 'driving', kmh, emoji: '🚗', label: `${kmh} km/h` };
+}
+
+export function findMatchingPlace(
+  lat: number | null,
+  lng: number | null,
+  memberId: string,
+  places: SavedPlace[],
+  members: CircleMember[]
+): { place: SavedPlace; label: string } | null {
+  if (lat === null || lng === null || places.length === 0) return null;
+
+  let best: { place: SavedPlace; dist: number } | null = null;
+  for (const place of places) {
+    const dist = haversineMeters(lat, lng, place.lat, place.lng);
+    if (dist <= place.radius_m) {
+      if (!best || dist < best.dist) {
+        best = { place, dist };
+      }
+    }
+  }
+
+  if (!best) return null;
+
+  const { place } = best;
+  if (place.owner_member_id && place.owner_member_id !== memberId) {
+    const owner = members.find((m) => m.id === place.owner_member_id);
+    if (owner) {
+      return {
+        place,
+        label: `${place.emoji} ${owner.display_name}s ${place.name}`,
+      };
+    }
+  }
+
+  return {
+    place,
+    label: `${place.emoji} ${place.name}`,
+  };
 }
 
 export function detectPlatform(userAgent?: string): Platform {
@@ -131,11 +208,96 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string |
       data.name;
     const city =
       addr.city || addr.town || addr.village || addr.municipality || addr.county;
-    const label = [primary, city].filter(Boolean).join(', ') || data.display_name?.split(',').slice(0, 2).join(', ') || null;
+    const label =
+      [primary, city].filter(Boolean).join(', ') ||
+      data.display_name?.split(',').slice(0, 2).join(', ') ||
+      null;
     if (label) {
       geocodeCache.set(key, { label, ts: Date.now() });
     }
     return label;
+  } catch {
+    return null;
+  }
+}
+
+export async function forwardGeocode(
+  query: string
+): Promise<{ lat: number; lng: number; label: string } | null> {
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return null;
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(
+      trimmed
+    )}`;
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{
+      lat: string;
+      lon: string;
+      display_name?: string;
+    }>;
+    if (!rows.length) return null;
+    const first = rows[0];
+    const lat = Number.parseFloat(first.lat);
+    const lng = Number.parseFloat(first.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const label =
+      first.display_name?.split(',').slice(0, 2).join(', ').trim() || trimmed;
+    return { lat, lng, label };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRoute(
+  mode: Exclude<RouteMode, 'air'>,
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number
+): Promise<RouteResult | null> {
+  const endpoint =
+    mode === 'walk'
+      ? { service: 'routed-foot', profile: 'walking' }
+      : mode === 'bike'
+        ? { service: 'routed-bike', profile: 'driving' }
+        : { service: 'routed-car', profile: 'driving' };
+
+  const url = `https://routing.openstreetmap.de/${endpoint.service}/route/v1/${endpoint.profile}/${fromLng.toFixed(
+    6
+  )},${fromLat.toFixed(6)};${toLng.toFixed(6)},${toLat.toFixed(
+    6
+  )}?overview=full&geometries=geojson`;
+
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      code?: string;
+      routes?: Array<{
+        distance: number;
+        duration: number;
+        geometry?: { coordinates?: [number, number][] };
+      }>;
+    };
+    const route = data.routes?.[0];
+    const rawCoords = route?.geometry?.coordinates;
+    if (!route || !rawCoords?.length) return null;
+
+    const coordinates: [number, number][] = rawCoords.map(([lng, lat]) => [lat, lng]);
+    return {
+      mode,
+      coordinates,
+      distanceMeters: route.distance,
+      durationSeconds: route.duration,
+    };
   } catch {
     return null;
   }

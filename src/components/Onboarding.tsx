@@ -1,18 +1,24 @@
 import { useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Database,
+  Home,
+  LocateFixed,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
+  type HomePlaceInput,
   type Platform,
   type SupabaseConfig,
 } from '../types';
-import { detectPlatform } from '../lib/geo';
+import { detectPlatform, forwardGeocode } from '../lib/geo';
 import { generateInviteCode, getInviteCodeFromUrl, normalizeInviteCode } from '../lib/invite';
 
 interface OnboardingProps {
@@ -25,6 +31,7 @@ interface OnboardingProps {
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => Promise<void>;
   onJoinCircle: (params: {
     inviteCode: string;
@@ -32,12 +39,14 @@ interface OnboardingProps {
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => Promise<void>;
   onStartDemo: (params: {
     displayName: string;
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => void;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
 }
@@ -61,9 +70,59 @@ export function Onboarding({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Optional Home setup
+  const [homeOpen, setHomeOpen] = useState(false);
+  const [homeQuery, setHomeQuery] = useState('');
+  const [homePlace, setHomePlace] = useState<HomePlaceInput | null>(null);
+  const [homeBusy, setHomeBusy] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+
   const [showConfig, setShowConfig] = useState(false);
   const [sbUrl, setSbUrl] = useState('');
   const [sbKey, setSbKey] = useState('');
+
+  const handleFindHomeAddress = async () => {
+    setHomeError(null);
+    if (homeQuery.trim().length < 3) {
+      setHomeError('Bitte gib eine Adresse oder Stadt ein.');
+      return;
+    }
+    setHomeBusy(true);
+    try {
+      const result = await forwardGeocode(homeQuery);
+      if (!result) {
+        setHomeError('Adresse nicht gefunden. Versuche Straße + Stadt.');
+        return;
+      }
+      setHomePlace(result);
+    } finally {
+      setHomeBusy(false);
+    }
+  };
+
+  const handleUseCurrentGps = () => {
+    setHomeError(null);
+    if (!navigator.geolocation) {
+      setHomeError('GPS wird von diesem Browser nicht unterstützt.');
+      return;
+    }
+    setHomeBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setHomePlace({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          label: 'Aktueller Standort',
+        });
+        setHomeBusy(false);
+      },
+      () => {
+        setHomeError('Standort konnte nicht abgerufen werden.');
+        setHomeBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 12_000 }
+    );
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -95,6 +154,7 @@ export function Onboarding({
           avatarEmoji,
           avatarColor,
           platform,
+          homePlace,
         });
       } else {
         await onJoinCircle({
@@ -103,6 +163,7 @@ export function Onboarding({
           avatarEmoji,
           avatarColor,
           platform,
+          homePlace,
         });
       }
     } catch (err) {
@@ -158,6 +219,7 @@ export function Onboarding({
                     avatarEmoji,
                     avatarColor,
                     platform,
+                    homePlace,
                   })
                 }
               >
@@ -197,7 +259,7 @@ export function Onboarding({
               <input
                 id="sb-key"
                 className="text-input"
-                placeholder="eyJhbGciOiJIUzI1NiIs..."
+                placeholder="sb_publishable_..."
                 value={sbKey}
                 onChange={(e) => setSbKey(e.target.value)}
                 autoComplete="off"
@@ -346,6 +408,75 @@ export function Onboarding({
                 </div>
               </div>
 
+              {/* Optional Home location setup */}
+              <div className="optional-home-box">
+                <button
+                  type="button"
+                  className="optional-home-toggle"
+                  onClick={() => setHomeOpen((o) => !o)}
+                  aria-expanded={homeOpen}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <Home size={15} />
+                    <span>
+                      {homePlace ? `🏠 Zuhause gesetzt` : 'Zuhause angeben (optional)'}
+                    </span>
+                  </span>
+                  {homeOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                </button>
+
+                {homeOpen && (
+                  <div className="optional-home-content">
+                    <p className="helper-text">
+                      Statt deiner Straße zeigt die App dann direkt <strong>🏠 Zuhause</strong>.
+                      Du kannst das später jederzeit in den Einstellungen ändern.
+                    </p>
+                    <div className="code-input-row">
+                      <input
+                        className="text-input"
+                        placeholder="Adresse oder Stadt…"
+                        value={homeQuery}
+                        onChange={(e) => setHomeQuery(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="action-btn"
+                        style={{ padding: '0 13px', flexShrink: 0 }}
+                        onClick={() => void handleFindHomeAddress()}
+                        disabled={homeBusy}
+                        aria-label="Adresse suchen"
+                      >
+                        <Search size={15} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-cta"
+                      onClick={handleUseCurrentGps}
+                      disabled={homeBusy}
+                    >
+                      <LocateFixed size={14} /> Aktuellen Standort nutzen
+                    </button>
+                    {homeError && <div className="inline-error">{homeError}</div>}
+                    {homePlace && (
+                      <div className="home-picked-pill">
+                        <span>
+                          🏠 {homePlace.label || `${homePlace.lat.toFixed(4)}, ${homePlace.lng.toFixed(4)}`}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          style={{ padding: 0, fontSize: '12px' }}
+                          onClick={() => setHomePlace(null)}
+                        >
+                          Entfernen
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {error && <div className="inline-error">{error}</div>}
 
               <button type="submit" className="primary-cta" disabled={busy}>
@@ -367,6 +498,7 @@ export function Onboarding({
                       avatarEmoji,
                       avatarColor,
                       platform,
+                      homePlace,
                     })
                   }
                 >

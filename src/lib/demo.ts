@@ -1,7 +1,15 @@
-import type { CircleMember, LocationPayload, Platform, Session } from '../types';
+import type {
+  CircleMember,
+  HomePlaceInput,
+  LocationPayload,
+  Platform,
+  SavedPlace,
+  Session,
+} from '../types';
 import { generateInviteCode } from './invite';
 
 const DEMO_MEMBERS_KEY = 'nearus.demo.members.v1';
+const DEMO_PLACES_KEY = 'nearus.demo.places.v1';
 
 const DEFAULT_LAT = 52.52;
 const DEFAULT_LNG = 13.405;
@@ -24,18 +32,39 @@ function saveDemoMembers(members: CircleMember[]): void {
   }
 }
 
+function loadDemoPlaces(): SavedPlace[] {
+  try {
+    const raw = localStorage.getItem(DEMO_PLACES_KEY);
+    if (!raw) return [];
+    return JSON.parse(raw) as SavedPlace[];
+  } catch {
+    return [];
+  }
+}
+
+function saveDemoPlaces(places: SavedPlace[]): void {
+  try {
+    localStorage.setItem(DEMO_PLACES_KEY, JSON.stringify(places));
+  } catch {
+    // Ignore
+  }
+}
+
 export function createDemoSession(params: {
   circleName?: string;
   displayName?: string;
   avatarEmoji?: string;
   avatarColor?: string;
   platform?: Platform;
-}): { session: Session; members: CircleMember[] } {
+  homePlace?: HomePlaceInput | null;
+}): { session: Session; members: CircleMember[]; places: SavedPlace[] } {
   const circleId = 'demo-circle';
   const myId = 'demo-self';
   const now = new Date().toISOString();
   const userPlatform = params.platform ?? 'android';
   const friendPlatform: Platform = userPlatform === 'ios' ? 'android' : 'ios';
+  const selfLat = params.homePlace?.lat ?? DEFAULT_LAT;
+  const selfLng = params.homePlace?.lng ?? DEFAULT_LNG;
 
   const self: CircleMember = {
     id: myId,
@@ -44,11 +73,11 @@ export function createDemoSession(params: {
     avatar_emoji: params.avatarEmoji || '😎',
     avatar_color: params.avatarColor || '#0A84FF',
     platform: userPlatform,
-    lat: DEFAULT_LAT,
-    lng: DEFAULT_LNG,
+    lat: selfLat,
+    lng: selfLng,
     accuracy: 12,
     heading: null,
-    speed: null,
+    speed: 0,
     battery_level: 86,
     is_charging: false,
     status_note: '',
@@ -56,6 +85,10 @@ export function createDemoSession(params: {
     last_updated_at: now,
     ping_requested_at: null,
     ping_requested_by: null,
+    wave_emoji: null,
+    wave_from: null,
+    wave_at: null,
+    has_push: false,
     is_self: true,
   };
 
@@ -66,23 +99,56 @@ export function createDemoSession(params: {
     avatar_emoji: '🦊',
     avatar_color: '#FF375F',
     platform: friendPlatform,
-    lat: DEFAULT_LAT + 0.0085,
-    lng: DEFAULT_LNG + 0.0115,
+    lat: selfLat + 0.0085,
+    lng: selfLng + 0.0115,
     accuracy: 18,
     heading: 42,
-    speed: 1.2,
+    speed: 1.5,
     battery_level: 64,
     is_charging: false,
-    status_note: 'Grabbing coffee ☕',
+    status_note: 'Kaffee holen ☕',
     is_sharing: true,
     last_updated_at: now,
     ping_requested_at: null,
     ping_requested_by: null,
+    wave_emoji: null,
+    wave_from: null,
+    wave_at: null,
+    has_push: false,
     is_self: false,
   };
 
   const members = [self, friend];
   saveDemoMembers(members);
+
+  const places: SavedPlace[] = params.homePlace
+    ? [
+        {
+          id: 'demo-home',
+          circle_id: circleId,
+          owner_member_id: myId,
+          name: 'Zuhause',
+          emoji: '🏠',
+          lat: params.homePlace.lat,
+          lng: params.homePlace.lng,
+          radius_m: 120,
+          created_at: now,
+        },
+      ]
+    : [
+        {
+          id: 'demo-home',
+          circle_id: circleId,
+          owner_member_id: myId,
+          name: 'Zuhause',
+          emoji: '🏠',
+          lat: selfLat,
+          lng: selfLng,
+          radius_m: 120,
+          created_at: now,
+        },
+      ];
+  saveDemoPlaces(places);
 
   const session: Session = {
     mode: 'demo',
@@ -93,7 +159,7 @@ export function createDemoSession(params: {
     deviceToken: 'demo-device-token',
   };
 
-  return { session, members };
+  return { session, members, places };
 }
 
 export function getDemoMembers(): CircleMember[] {
@@ -102,7 +168,49 @@ export function getDemoMembers(): CircleMember[] {
   return createDemoSession({}).members;
 }
 
-export function stepDemoFriend(members: CircleMember[], anchorLat?: number, anchorLng?: number): CircleMember[] {
+export function getDemoPlaces(): SavedPlace[] {
+  return loadDemoPlaces();
+}
+
+export function upsertDemoPlace(params: {
+  id?: string;
+  name: string;
+  emoji: string;
+  lat: number;
+  lng: number;
+  radiusM?: number;
+  personal?: boolean;
+}): SavedPlace[] {
+  const places = loadDemoPlaces();
+  const entry: SavedPlace = {
+    id: params.id ?? `demo-place-${Date.now()}`,
+    circle_id: 'demo-circle',
+    owner_member_id: params.personal ? 'demo-self' : null,
+    name: params.name.trim(),
+    emoji: params.emoji,
+    lat: params.lat,
+    lng: params.lng,
+    radius_m: params.radiusM ?? 120,
+    created_at: new Date().toISOString(),
+  };
+  const next = params.id
+    ? places.map((p) => (p.id === params.id ? entry : p))
+    : [...places, entry];
+  saveDemoPlaces(next);
+  return next;
+}
+
+export function deleteDemoPlace(placeId: string): SavedPlace[] {
+  const next = loadDemoPlaces().filter((p) => p.id !== placeId);
+  saveDemoPlaces(next);
+  return next;
+}
+
+export function stepDemoFriend(
+  members: CircleMember[],
+  anchorLat?: number,
+  anchorLng?: number
+): CircleMember[] {
   const t = Date.now() / 18000;
   const baseLat = anchorLat ?? DEFAULT_LAT;
   const baseLng = anchorLng ?? DEFAULT_LNG;
@@ -111,10 +219,13 @@ export function stepDemoFriend(members: CircleMember[], anchorLat?: number, anch
     if (m.is_self) return m;
     const offsetLat = 0.0072 + Math.sin(t) * 0.0018;
     const offsetLng = 0.0096 + Math.cos(t * 0.9) * 0.0022;
+    const heading = Math.round(((Math.atan2(Math.cos(t * 0.9), Math.cos(t)) * 180) / Math.PI + 360) % 360);
     return {
       ...m,
       lat: baseLat + offsetLat,
       lng: baseLng + offsetLng,
+      heading,
+      speed: 1.6,
       last_updated_at: new Date().toISOString(),
     };
   });
@@ -125,7 +236,7 @@ export function stepDemoFriend(members: CircleMember[], anchorLat?: number, anch
 export function updateDemoSelfLocation(payload: LocationPayload): CircleMember[] {
   const members = getDemoMembers();
   const prevSelf = members.find((m) => m.is_self);
-  const firstFix = prevSelf && (prevSelf.lat === DEFAULT_LAT && prevSelf.lng === DEFAULT_LNG);
+  const firstFix = prevSelf && prevSelf.lat === DEFAULT_LAT && prevSelf.lng === DEFAULT_LNG;
   const next = members.map((m) =>
     m.is_self
       ? {
@@ -181,6 +292,7 @@ export function updateDemoSelfProfile(updates: {
 export function clearDemoData(): void {
   try {
     localStorage.removeItem(DEMO_MEMBERS_KEY);
+    localStorage.removeItem(DEMO_PLACES_KEY);
   } catch {
     // Ignore
   }

@@ -11,6 +11,11 @@ Install it on both phones directly from your browser (**Add to Home Screen**), c
 - **Cross-Platform (iPhone + Android):** One installable Progressive Web App (PWA) for both devices.
 - **Find My-Style Map & Sheet:** Frosted-glass UI, live pulsing avatar pins, distance line, accuracy ring, reverse-geocoded place names, battery level (on supported browsers), and Auto / Light / Dark / OpenStreetMap styles.
 - **No Accounts Needed:** Create a private circle, pick a name/emoji/color, and share the secret code, invite link, or QR code.
+- **Saved Favorite Places:** Save *Zuhause*, *Arbeit*, *Uni*, or *Gym* (including optional Home setup right on onboarding) so friendly place labels show instead of raw street names.
+- **Optional Real Route & ETA:** Tap a friend and switch from the default *Luftlinie* (straight line) to **Walk / Bike / Car** for live route geometry and travel time via free FOSSGIS OSRM (no API key).
+- **Live Movement & Heading Arrow:** Shows walking / cycling / driving speed (`km/h`) and a directional arrow on moving pins.
+- **Quick Status & Wave ("Anstupsen"):** 1-tap status chips (*Unterwegs 🚶*, *Gleich da ⚡*, *Zuhause 🏠*, *Kaffee? ☕*) and emoji waves with vibration and an instant 3-button quick-reply banner.
+- **Web Push Notifications (Android & iPhone):** Optional real push notifications via Supabase Edge Functions — Android supports **3 direct Quick-Reply buttons right inside the notification** (without opening the app!), while iPhone Home Screen PWAs open directly to the 1-tap quick-reply bar.
 - **One-Tap Directions:** Opens **Apple Maps** on iPhone and **Google Maps** on Android.
 - **Ping for Update:** Tap a friend to request a fresh GPS fix immediately.
 - **Ghost Mode (Pause Sharing):** Hide your location anytime — coordinates are masked **server-side** in Postgres so no one else in the circle can read them.
@@ -67,6 +72,25 @@ iOS Safari pauses web apps when locked or closed. While NearUs always updates li
    - Headers: `apikey` (your anon key) and `Content-Type: application/json`
    - Request Body: **JSON** using the pre-filled template in Settings (insert the Shortcut's *Latitude* and *Longitude* variables).
 5. Turn on **Run Immediately** so it updates silently in the background.
+
+---
+
+## Optional: Web Push Notifications (with Android Quick-Reply)
+
+NearUs already ships the Service Worker (`public/sw.js`) and Supabase Edge Function (`supabase/functions/send-push/index.ts`). To turn on background push notifications:
+
+1. Generate a free VAPID key pair once:
+   ```bash
+   npx web-push generate-vapid-keys
+   ```
+2. Add the **public** key as a GitHub Actions secret named `VITE_VAPID_PUBLIC_KEY`.
+3. In your Supabase project, add Edge Function secrets (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT=mailto:you@example.com`) and deploy the function:
+   ```bash
+   supabase functions deploy send-push --no-verify-jwt
+   ```
+4. Re-deploy GitHub Pages, then turn on **Push-Benachrichtigungen** inside **Settings** on both phones.
+   - **Android:** Notifications include 3 direct buttons (*🚶 Unterwegs*, *⚡ Gleich da*, *🏠 Zuhause*) that update your status **in the background without opening the app**.
+   - **iPhone (iOS 16.4+):** Requires adding NearUs to your Home Screen first; tapping a push opens straight to the 1-tap 3-button quick-reply bar.
 
 ---
 

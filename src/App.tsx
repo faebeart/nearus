@@ -12,15 +12,21 @@ import {
   Sparkles,
   Sun,
   UserPlus,
+  X,
 } from 'lucide-react';
-import type {
-  CircleMember,
-  LocationPayload,
-  MapStyle,
-  Platform,
-  Session,
-  SupabaseConfig,
-  ToastMessage,
+import {
+  QUICK_REPLY_OPTIONS,
+  type CircleMember,
+  type HomePlaceInput,
+  type LocationPayload,
+  type MapStyle,
+  type Platform,
+  type RouteMode,
+  type RouteResult,
+  type SavedPlace,
+  type Session,
+  type SupabaseConfig,
+  type ToastMessage,
 } from './types';
 import { MapView } from './components/MapView';
 import { Onboarding } from './components/Onboarding';
@@ -30,14 +36,24 @@ import { SettingsModal } from './components/SettingsModal';
 import { ToastStack } from './components/Toast';
 import { useGeolocation } from './hooks/useGeolocation';
 import { usePwaInstall } from './hooks/usePwaInstall';
-import { reverseGeocode } from './lib/geo';
+import { fetchRoute, reverseGeocode } from './lib/geo';
+import {
+  clearPushAuthInSw,
+  getExistingPushSubscription,
+  subscribeToWebPush,
+  syncPushAuthToSw,
+  unsubscribeFromWebPush,
+} from './lib/push';
 import {
   clearDemoData,
   createDemoSession,
+  deleteDemoPlace,
   getDemoMembers,
+  getDemoPlaces,
   stepDemoFriend,
   updateDemoSelfLocation,
   updateDemoSelfProfile,
+  upsertDemoPlace,
 } from './lib/demo';
 import {
   clearSession,
@@ -48,15 +64,22 @@ import {
   saveSession,
 } from './lib/storage';
 import {
+  invokeSendPush,
   resetSupabaseClient,
   resolveSupabaseConfig,
+  rpcClearMyWave,
   rpcCreateCircle,
+  rpcDeletePlace,
   rpcGetCircleMembers,
+  rpcGetCirclePlaces,
   rpcJoinCircle,
   rpcLeaveCircle,
   rpcPingMember,
+  rpcSavePushSubscription,
   rpcUpdateMyLocation,
   rpcUpdateMyProfile,
+  rpcUpsertPlace,
+  rpcWaveMember,
   subscribeToCircle,
   type CircleRealtimeHandle,
 } from './lib/supabase';
@@ -75,7 +98,15 @@ export function App() {
     const existing = loadSession();
     return existing?.mode === 'demo' ? getDemoMembers() : [];
   });
+  const [places, setPlaces] = useState<SavedPlace[]>(() => {
+    const existing = loadSession();
+    return existing?.mode === 'demo' ? getDemoPlaces() : [];
+  });
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [routeMode, setRouteMode] = useState<RouteMode>('air');
+  const [activeRoute, setActiveRoute] = useState<RouteResult | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+
   const [mapStyle, setMapStyle] = useState<MapStyle>(() => loadMapStyle());
   const [fitRequestKey, setFitRequestKey] = useState(0);
   const [centerTarget, setCenterTarget] = useState<{
@@ -87,12 +118,23 @@ export function App() {
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMapMenu, setShowMapMenu] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [quickReplyBanner, setQuickReplyBanner] = useState<{
+    emoji: string;
+    from: string;
+  } | null>(() => {
+    if (typeof window !== 'undefined' && window.location.search.includes('quickreply=1')) {
+      return { emoji: '👋', from: 'Dein Circle' };
+    }
+    return null;
+  });
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const realtimeRef = useRef<CircleRealtimeHandle | null>(null);
   const lastHandledPingRef = useRef<string | null>(null);
+  const lastHandledWaveRef = useRef<string | null>(null);
   const mapMenuRef = useRef<HTMLDivElement | null>(null);
   const pwa = usePwaInstall();
 
@@ -112,12 +154,106 @@ export function App() {
   }, []);
 
   const selfMember = useMemo(() => members.find((m) => m.is_self), [members]);
+  const selectedMember = useMemo(
+    () => (selectedMemberId ? members.find((m) => m.id === selectedMemberId) ?? null : null),
+    [members, selectedMemberId]
+  );
 
-  // Tick every 15s to keep "Live now / 2m ago" labels fresh
+  // Clean ?quickreply=1 from URL if opened via push notification
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.search.includes('quickreply=1')) {
+      const params = new URLSearchParams(window.location.search);
+      params.delete('quickreply');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.origin}${window.location.pathname}${
+        nextSearch ? `?${nextSearch}` : ''
+      }`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
+  // Listen to SW message when user taps a push notification while app is open
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handler = (event: MessageEvent) => {
+      if (event.data?.type === 'OPEN_QUICK_REPLY') {
+        setQuickReplyBanner({
+          emoji: event.data.payload?.emoji || '👋',
+          from: event.data.payload?.from || 'Dein Circle',
+        });
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handler);
+    return () => navigator.serviceWorker.removeEventListener('message', handler);
+  }, []);
+
+  // Sync push auth details into Service Worker for Android background Quick-Reply
+  useEffect(() => {
+    if (session?.mode === 'supabase' && configState.config) {
+      void syncPushAuthToSw(configState.config, session.deviceToken);
+      void getExistingPushSubscription().then((sub) => setPushEnabled(Boolean(sub)));
+    } else {
+      setPushEnabled(false);
+    }
+  }, [session?.mode, session?.deviceToken, configState.config]);
+
+  // Tick every 15s to keep freshness & movement labels accurate
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Reset optional route when switching/deselecting friend
+  useEffect(() => {
+    setRouteMode('air');
+    setActiveRoute(null);
+  }, [selectedMemberId]);
+
+  // Fetch optional OSRM route when user picks Walk / Bike / Car
+  useEffect(() => {
+    if (
+      routeMode === 'air' ||
+      !selectedMember ||
+      selectedMember.is_self ||
+      !selectedMember.is_sharing ||
+      !selfMember ||
+      selfMember.lat === null ||
+      selfMember.lng === null ||
+      selectedMember.lat === null ||
+      selectedMember.lng === null
+    ) {
+      setActiveRoute(null);
+      setRouteLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRouteLoading(true);
+    void fetchRoute(
+      routeMode,
+      selfMember.lat,
+      selfMember.lng,
+      selectedMember.lat,
+      selectedMember.lng
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setActiveRoute(res);
+        if (!res) {
+          pushToast('Route konnte gerade nicht berechnet werden.', 'warning');
+          setRouteMode('air');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRouteLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // Only recompute when mode or selected member changes (avoid spamming OSRM on GPS ticks)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeMode, selectedMember?.id]);
 
   // Reverse-geocode members smoothly when coordinates change
   useEffect(() => {
@@ -152,6 +288,7 @@ export function App() {
       const current = getDemoMembers();
       const self = current.find((m) => m.is_self);
       setMembers(stepDemoFriend(current, self?.lat ?? undefined, self?.lng ?? undefined));
+      setPlaces(getDemoPlaces());
       return;
     }
 
@@ -162,12 +299,28 @@ export function App() {
       const msg = err instanceof Error ? err.message : 'Sync failed';
       if (/invalid or expired/i.test(msg)) {
         clearSession();
+        void clearPushAuthInSw();
         setSession(null);
         setMembers([]);
+        setPlaces([]);
         pushToast('Your circle session expired. Please rejoin with the code.', 'warning');
       }
     }
   }, [session, pushToast]);
+
+  const fetchPlaces = useCallback(async () => {
+    if (!session) return;
+    if (session.mode === 'demo') {
+      setPlaces(getDemoPlaces());
+      return;
+    }
+    try {
+      const next = await rpcGetCirclePlaces(session.deviceToken);
+      setPlaces(next);
+    } catch {
+      // Soft-fail if user hasn't re-run the updated schema.sql yet
+    }
+  }, [session]);
 
   const handleLocationUpdate = useCallback(
     async (payload: LocationPayload) => {
@@ -205,11 +358,26 @@ export function App() {
     void geo.requestNow(true);
   }, [selfMember?.ping_requested_at, selfMember?.ping_requested_by, pushToast, geo]);
 
-  // Subscribe to Realtime updates + 15s fallback poll (for Apple Shortcuts REST updates)
+  // React to incoming waves ("Anstupsen") with vibration + Quick-Reply banner
+  useEffect(() => {
+    if (!selfMember?.wave_at) return;
+    if (lastHandledWaveRef.current === selfMember.wave_at) return;
+    lastHandledWaveRef.current = selfMember.wave_at;
+    setQuickReplyBanner({
+      emoji: selfMember.wave_emoji || '👋',
+      from: selfMember.wave_from || 'Dein Freund',
+    });
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([80, 50, 120]);
+    }
+  }, [selfMember?.wave_at, selfMember?.wave_emoji, selfMember?.wave_from]);
+
+  // Subscribe to Realtime updates + 15s fallback poll
   useEffect(() => {
     if (!session) return;
 
     void fetchMembers();
+    void fetchPlaces();
 
     if (session.mode === 'demo') {
       const timer = window.setInterval(() => {
@@ -222,6 +390,7 @@ export function App() {
 
     const handle = subscribeToCircle(session.circleId, () => {
       void fetchMembers();
+      void fetchPlaces();
     });
     realtimeRef.current = handle;
 
@@ -234,6 +403,7 @@ export function App() {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void fetchMembers();
+        void fetchPlaces();
         void geo.requestNow(true);
       }
     };
@@ -248,6 +418,25 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.circleId, session?.deviceToken, session?.mode]);
 
+  const maybeSaveOnboardingHome = async (
+    deviceToken: string,
+    homePlace?: HomePlaceInput | null
+  ) => {
+    if (!homePlace) return;
+    try {
+      await rpcUpsertPlace(deviceToken, {
+        name: 'Zuhause',
+        emoji: '🏠',
+        lat: homePlace.lat,
+        lng: homePlace.lng,
+        radiusM: 120,
+        personal: true,
+      });
+    } catch {
+      // Soft-fail if schema.sql hasn't been re-run yet
+    }
+  };
+
   const handleCreateCircle = async (params: {
     circleName: string;
     inviteCode: string;
@@ -255,8 +444,10 @@ export function App() {
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => {
     const res = await rpcCreateCircle(params);
+    await maybeSaveOnboardingHome(res.device_token, params.homePlace);
     const nextSession: Session = {
       mode: 'supabase',
       circleId: res.circle_id,
@@ -277,8 +468,10 @@ export function App() {
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => {
     const res = await rpcJoinCircle(params);
+    await maybeSaveOnboardingHome(res.device_token, params.homePlace);
     const nextSession: Session = {
       mode: 'supabase',
       circleId: res.circle_id,
@@ -289,7 +482,6 @@ export function App() {
     };
     saveSession(nextSession);
     setSession(nextSession);
-    // Clean ?code= from URL without triggering reload
     if (window.location.search.includes('code=')) {
       const cleanUrl = `${window.location.origin}${window.location.pathname}`;
       window.history.replaceState({}, '', cleanUrl);
@@ -302,11 +494,17 @@ export function App() {
     avatarEmoji: string;
     avatarColor: string;
     platform: Platform;
+    homePlace?: HomePlaceInput | null;
   }) => {
-    const { session: demoSession, members: demoMembers } = createDemoSession(params);
+    const {
+      session: demoSession,
+      members: demoMembers,
+      places: demoPlaces,
+    } = createDemoSession(params);
     saveSession(demoSession);
     setSession(demoSession);
     setMembers(demoMembers);
+    setPlaces(demoPlaces);
     setFitRequestKey((k) => k + 1);
     pushToast('Demo Mode active — showing a simulated friend nearby.', 'info');
   };
@@ -316,6 +514,7 @@ export function App() {
     try {
       await geo.requestNow(true);
       await fetchMembers();
+      await fetchPlaces();
     } finally {
       setRefreshing(false);
     }
@@ -338,6 +537,24 @@ export function App() {
     await fetchMembers();
   };
 
+  const handleSetQuickStatus = async (statusNote: string) => {
+    await handleUpdateProfile({ statusNote });
+    if (quickReplyBanner) {
+      setQuickReplyBanner(null);
+      if (session?.mode === 'supabase') {
+        void rpcClearMyWave(session.deviceToken).catch(() => {});
+      }
+      pushToast(statusNote ? `Antwort gesendet: ${statusNote}` : 'Status gelöscht', 'success');
+    }
+  };
+
+  const handleDismissWave = () => {
+    setQuickReplyBanner(null);
+    if (session?.mode === 'supabase') {
+      void rpcClearMyWave(session.deviceToken).catch(() => {});
+    }
+  };
+
   const handlePingMember = async (member: CircleMember) => {
     if (!session) return;
     if (session.mode === 'demo') {
@@ -348,9 +565,90 @@ export function App() {
     try {
       await rpcPingMember(session.deviceToken, member.id);
       realtimeRef.current?.notifyRefresh();
+      void invokeSendPush(session.deviceToken, member.id, 'ping');
       pushToast(`Ping sent to ${member.display_name}`, 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to ping member', 'error');
+    }
+  };
+
+  const handleWaveMember = async (member: CircleMember, emoji: string) => {
+    if (!session) return;
+    if (session.mode === 'demo') {
+      setQuickReplyBanner({ emoji, from: `${member.display_name} (Demo-Vorschau)` });
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([60, 40, 80]);
+      }
+      return;
+    }
+    try {
+      await rpcWaveMember(session.deviceToken, member.id, emoji);
+      realtimeRef.current?.notifyRefresh();
+      const pushed = await invokeSendPush(session.deviceToken, member.id, 'wave', emoji);
+      pushToast(
+        pushed
+          ? `${emoji} an ${member.display_name} gesendet (inkl. Push)!`
+          : `${emoji} an ${member.display_name} gesendet!`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : 'Wave konnte nicht gesendet werden (bitte schema.sql in Supabase aktualisieren).',
+        'error'
+      );
+    }
+  };
+
+  const handleSavePlace = async (params: {
+    name: string;
+    emoji: string;
+    lat: number;
+    lng: number;
+    radiusM: number;
+    personal: boolean;
+  }) => {
+    if (!session) return;
+    if (session.mode === 'demo') {
+      setPlaces(upsertDemoPlace(params));
+      return;
+    }
+    await rpcUpsertPlace(session.deviceToken, params);
+    realtimeRef.current?.notifyRefresh();
+    await fetchPlaces();
+  };
+
+  const handleDeletePlace = async (placeId: string) => {
+    if (!session) return;
+    if (session.mode === 'demo') {
+      setPlaces(deleteDemoPlace(placeId));
+      pushToast('Ort gelöscht', 'info');
+      return;
+    }
+    try {
+      await rpcDeletePlace(session.deviceToken, placeId);
+      realtimeRef.current?.notifyRefresh();
+      await fetchPlaces();
+      pushToast('Ort gelöscht', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
+    }
+  };
+
+  const handleTogglePush = async () => {
+    if (!session || session.mode !== 'supabase') return;
+    if (pushEnabled) {
+      await unsubscribeFromWebPush();
+      await rpcSavePushSubscription(session.deviceToken, null);
+      setPushEnabled(false);
+      pushToast('Push-Benachrichtigungen deaktiviert', 'info');
+    } else {
+      const sub = await subscribeToWebPush();
+      await rpcSavePushSubscription(session.deviceToken, sub.toJSON());
+      await syncPushAuthToSw(configState.config, session.deviceToken);
+      setPushEnabled(true);
+      pushToast('Push-Benachrichtigungen aktiviert!', 'success');
     }
   };
 
@@ -360,6 +658,7 @@ export function App() {
       if (session.mode === 'supabase') {
         await rpcLeaveCircle(session.deviceToken);
         realtimeRef.current?.notifyRefresh();
+        void clearPushAuthInSw();
       } else {
         clearDemoData();
       }
@@ -369,8 +668,10 @@ export function App() {
     clearSession();
     setSession(null);
     setMembers([]);
+    setPlaces([]);
     setSelectedMemberId(null);
     setPlacesById({});
+    setQuickReplyBanner(null);
     setShowSettings(false);
     setShowInvite(false);
     pushToast('Left the circle', 'info');
@@ -441,12 +742,48 @@ export function App() {
 
       <MapView
         members={members}
+        places={places}
+        activeRoute={activeRoute}
         selectedMemberId={selectedMemberId}
         onSelectMember={(id) => setSelectedMemberId(id)}
         mapStyle={mapStyle}
         fitRequestKey={fitRequestKey}
         centerTarget={centerTarget}
       />
+
+      {/* Incoming Wave / Quick-Reply Banner */}
+      {quickReplyBanner && (
+        <div className="wave-reply-banner" role="alertdialog" aria-label="Schnell-Antwort">
+          <div className="wave-reply-header">
+            <span className="wave-reply-emoji">{quickReplyBanner.emoji}</span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="wave-reply-title">{quickReplyBanner.from}</div>
+              <div className="wave-reply-sub">Direkt antworten:</div>
+            </div>
+            <button
+              type="button"
+              className="icon-close"
+              style={{ width: '28px', height: '28px' }}
+              onClick={handleDismissWave}
+              aria-label="Schließen"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <div className="wave-reply-options">
+            {QUICK_REPLY_OPTIONS.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                className="wave-reply-btn"
+                onClick={() => void handleSetQuickStatus(opt)}
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Top HUD */}
       <header className="hud-top">
@@ -480,13 +817,13 @@ export function App() {
         </div>
       </header>
 
-      {session.mode === 'demo' && (
+      {session.mode === 'demo' && !quickReplyBanner && (
         <div className="demo-ribbon">
           <Sparkles size={12} /> Demo Mode — Simulated Friend
         </div>
       )}
 
-      {geo.error && (
+      {geo.error && !quickReplyBanner && (
         <div className="geo-banner" role="alert">
           <span>{geo.error}</span>
           <button type="button" onClick={() => void geo.requestNow(true)}>
@@ -564,11 +901,18 @@ export function App() {
       {/* Find My-style People Bottom Sheet */}
       <PeopleSheet
         members={members}
+        places={places}
         selectedMemberId={selectedMemberId}
         placesById={placesById}
+        routeMode={routeMode}
+        activeRoute={activeRoute}
+        routeLoading={routeLoading}
+        onChangeRouteMode={setRouteMode}
         onSelectMember={setSelectedMemberId}
         onCenterMember={handleCenterMember}
         onPingMember={handlePingMember}
+        onWaveMember={handleWaveMember}
+        onSetQuickStatus={handleSetQuickStatus}
         nowMs={nowMs}
       />
 
@@ -584,9 +928,14 @@ export function App() {
         <SettingsModal
           session={session}
           self={selfMember}
+          places={places}
+          pushEnabled={pushEnabled}
           supabaseConfig={configState.config}
           pwa={pwa}
           onUpdateProfile={handleUpdateProfile}
+          onSavePlace={handleSavePlace}
+          onDeletePlace={handleDeletePlace}
+          onTogglePush={handleTogglePush}
           onLeaveCircle={handleLeaveCircle}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
           onClose={() => setShowSettings(false)}

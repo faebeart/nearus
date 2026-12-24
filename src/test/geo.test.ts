@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDirectionsUrl,
+  describeMovement,
+  findMatchingPlace,
   formatDistance,
+  formatDuration,
   formatRelativeTime,
   haversineMeters,
 } from '../lib/geo';
@@ -11,7 +14,8 @@ import {
   getInviteCodeFromUrl,
   normalizeInviteCode,
 } from '../lib/invite';
-import { createDemoSession, stepDemoFriend } from '../lib/demo';
+import { createDemoSession, deleteDemoPlace, stepDemoFriend, upsertDemoPlace } from '../lib/demo';
+import type { SavedPlace } from '../types';
 
 describe('geo helpers', () => {
   it('computes accurate Haversine distance between two coordinates', () => {
@@ -28,6 +32,13 @@ describe('geo helpers', () => {
     expect(formatDistance(12400)).toBe('12 km');
   });
 
+  it('formats route durations cleanly', () => {
+    expect(formatDuration(20)).toBe('1 min');
+    expect(formatDuration(840)).toBe('14 min');
+    expect(formatDuration(3600)).toBe('1 h');
+    expect(formatDuration(4320)).toBe('1 h 12 min');
+  });
+
   it('formats relative freshness timestamps', () => {
     const now = Date.parse('2026-06-01T12:00:00Z');
     expect(formatRelativeTime(null, now)).toBe('Waiting for GPS…');
@@ -35,6 +46,55 @@ describe('geo helpers', () => {
     expect(formatRelativeTime('2026-06-01T11:59:20Z', now)).toBe('40s ago');
     expect(formatRelativeTime('2026-06-01T11:55:00Z', now)).toBe('5m ago');
     expect(formatRelativeTime('2026-06-01T09:00:00Z', now)).toBe('3h ago');
+  });
+
+  it('classifies movement speed and hides stale readings', () => {
+    const now = Date.parse('2026-06-01T12:00:00Z');
+    const fresh = '2026-06-01T11:59:30Z';
+    const stale = '2026-06-01T11:50:00Z';
+
+    expect(describeMovement(0.2, fresh, now)?.kind).toBe('stationary');
+    expect(describeMovement(1.4, fresh, now)).toMatchObject({ kind: 'walking', emoji: '🚶', kmh: 5 });
+    expect(describeMovement(4.5, fresh, now)).toMatchObject({ kind: 'cycling', emoji: '🚲', kmh: 16 });
+    expect(describeMovement(15, fresh, now)).toMatchObject({ kind: 'driving', emoji: '🚗', kmh: 54 });
+    expect(describeMovement(15, stale, now)).toBeNull();
+  });
+
+  it('matches personal and shared saved places within radius', () => {
+    const { members } = createDemoSession({ displayName: 'Fabian', platform: 'android' });
+    const places: SavedPlace[] = [
+      {
+        id: 'p1',
+        circle_id: 'demo-circle',
+        owner_member_id: 'demo-self',
+        name: 'Zuhause',
+        emoji: '🏠',
+        lat: 52.52,
+        lng: 13.405,
+        radius_m: 120,
+      },
+      {
+        id: 'p2',
+        circle_id: 'demo-circle',
+        owner_member_id: null,
+        name: 'Gym',
+        emoji: '🏋️',
+        lat: 52.53,
+        lng: 13.415,
+        radius_m: 100,
+      },
+    ];
+
+    expect(findMatchingPlace(52.5202, 13.4051, 'demo-self', places, members)?.label).toBe(
+      '🏠 Zuhause'
+    );
+    expect(findMatchingPlace(52.5202, 13.4051, 'demo-friend', places, members)?.label).toBe(
+      '🏠 Fabians Zuhause'
+    );
+    expect(findMatchingPlace(52.5301, 13.4151, 'demo-friend', places, members)?.label).toBe(
+      '🏋️ Gym'
+    );
+    expect(findMatchingPlace(52.55, 13.45, 'demo-self', places, members)).toBeNull();
   });
 
   it('builds platform-appropriate directions URLs', () => {
@@ -64,18 +124,33 @@ describe('invite helpers', () => {
 });
 
 describe('demo mode', () => {
-  it('creates a circle with self and opposite-platform friend and moves friend smoothly', () => {
-    const { session, members } = createDemoSession({
+  it('creates a circle with self, home place, opposite-platform friend and manages places', () => {
+    const { session, members, places } = createDemoSession({
       displayName: 'Fabian',
       platform: 'android',
+      homePlace: { lat: 47.5596, lng: 7.5886, label: 'Basel' },
     });
     expect(session.mode).toBe('demo');
     expect(members).toHaveLength(2);
     expect(members[0].is_self).toBe(true);
     expect(members[1].platform).toBe('ios');
+    expect(places[0].name).toBe('Zuhause');
 
-    const stepped = stepDemoFriend(members, 52.52, 13.405);
+    const stepped = stepDemoFriend(members, 47.5596, 7.5886);
     expect(stepped[1].lat).not.toBeNull();
     expect(stepped[1].lng).not.toBeNull();
+
+    const added = upsertDemoPlace({
+      name: 'Uni',
+      emoji: '🎓',
+      lat: 47.558,
+      lng: 7.584,
+      personal: true,
+    });
+    expect(added.some((p) => p.name === 'Uni')).toBe(true);
+
+    const uniId = added.find((p) => p.name === 'Uni')!.id;
+    const afterDelete = deleteDemoPlace(uniId);
+    expect(afterDelete.some((p) => p.name === 'Uni')).toBe(false);
   });
 });

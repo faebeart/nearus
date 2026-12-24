@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { CircleMember, MapStyle } from '../types';
+import type { CircleMember, MapStyle, RouteResult, SavedPlace } from '../types';
 import { isFreshLive } from '../lib/geo';
 
 interface MapViewProps {
   members: CircleMember[];
+  places: SavedPlace[];
+  activeRoute: RouteResult | null;
   selectedMemberId: string | null;
   onSelectMember: (id: string) => void;
   mapStyle: MapStyle;
@@ -50,6 +52,8 @@ function getTileConfig(style: 'light' | 'dark' | 'satellite'): {
 
 export function MapView({
   members,
+  places,
+  activeRoute,
   selectedMemberId,
   onSelectMember,
   mapStyle,
@@ -59,6 +63,7 @@ export function MapView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const placesLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
   const hasFittedOnceRef = useRef(false);
@@ -74,14 +79,15 @@ export function MapView({
       attributionControl: true,
     });
 
-    const markersLayer = L.layerGroup().addTo(map);
+    const placesLayer = L.layerGroup().addTo(map);
     const overlaysLayer = L.layerGroup().addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
 
     mapRef.current = map;
-    markersLayerRef.current = markersLayer;
+    placesLayerRef.current = placesLayer;
     overlaysLayerRef.current = overlaysLayer;
+    markersLayerRef.current = markersLayer;
 
-    // Ensure accurate sizing after mobile address bar / layout settles
     const timer = window.setTimeout(() => map.invalidateSize(), 120);
 
     return () => {
@@ -89,6 +95,7 @@ export function MapView({
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
+      placesLayerRef.current = null;
       markersLayerRef.current = null;
       overlaysLayerRef.current = null;
     };
@@ -122,7 +129,37 @@ export function MapView({
     }
   }, [mapStyle]);
 
-  // Render markers, accuracy rings, and distance line
+  // Render subtle saved place zones & emoji dots
+  useEffect(() => {
+    const placesLayer = placesLayerRef.current;
+    if (!placesLayer) return;
+    placesLayer.clearLayers();
+
+    for (const place of places) {
+      L.circle([place.lat, place.lng], {
+        radius: place.radius_m,
+        color: '#0a84ff',
+        weight: 1,
+        opacity: 0.32,
+        fillColor: '#0a84ff',
+        fillOpacity: 0.08,
+        interactive: false,
+      }).addTo(placesLayer);
+
+      const badge = L.divIcon({
+        className: 'nearus-place-wrapper',
+        html: `<div class="nearus-place-dot" title="${escapeHtml(place.name)}">${escapeHtml(
+          place.emoji
+        )}</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      });
+
+      L.marker([place.lat, place.lng], { icon: badge, interactive: false }).addTo(placesLayer);
+    }
+  }, [places]);
+
+  // Render markers, accuracy rings, distance line, and active route
   useEffect(() => {
     const map = mapRef.current;
     const markersLayer = markersLayerRef.current;
@@ -144,7 +181,7 @@ export function MapView({
     const selfMember = visibleMembers.find((m) => m.is_self);
     const selectedMember = visibleMembers.find((m) => m.id === selectedMemberId);
 
-    // Accuracy circle + connecting line for selected friend
+    // Accuracy circle + connecting line / real OSRM route for selected friend
     if (selectedMember && selectedMember.lat !== null && selectedMember.lng !== null) {
       if (selectedMember.accuracy && selectedMember.accuracy > 5) {
         L.circle([selectedMember.lat, selectedMember.lng], {
@@ -157,7 +194,22 @@ export function MapView({
         }).addTo(overlaysLayer);
       }
 
-      if (
+      if (activeRoute && activeRoute.coordinates.length > 1) {
+        L.polyline(activeRoute.coordinates, {
+          color: '#ffffff',
+          weight: 7,
+          opacity: 0.72,
+          lineJoin: 'round',
+          lineCap: 'round',
+        }).addTo(overlaysLayer);
+        L.polyline(activeRoute.coordinates, {
+          color: '#0a84ff',
+          weight: 4.5,
+          opacity: 0.96,
+          lineJoin: 'round',
+          lineCap: 'round',
+        }).addTo(overlaysLayer);
+      } else if (
         selfMember &&
         !selectedMember.is_self &&
         selfMember.lat !== null &&
@@ -184,6 +236,12 @@ export function MapView({
       const live = isFreshLive(member.last_updated_at) && member.is_sharing;
       const ghost = !member.is_sharing;
       const labelText = member.is_self ? 'You' : member.display_name;
+      const showHeading =
+        live &&
+        member.speed !== null &&
+        member.speed > 0.7 &&
+        member.heading !== null &&
+        Number.isFinite(member.heading);
 
       const icon = L.divIcon({
         className: 'nearus-marker-wrapper',
@@ -192,6 +250,13 @@ export function MapView({
             ghost ? 'ghost' : ''
           }" style="--pin-color: ${escapeHtml(member.avatar_color)}">
             <div class="nearus-pin-ring"></div>
+            ${
+              showHeading
+                ? `<div class="nearus-pin-heading" style="transform: rotate(${Math.round(
+                    member.heading!
+                  )}deg)"><span class="nearus-pin-arrow"></span></div>`
+                : ''
+            }
             <div class="nearus-pin-avatar">
               <span>${escapeHtml(member.avatar_emoji)}</span>
               <span class="nearus-pin-dot"></span>
@@ -215,7 +280,6 @@ export function MapView({
       marker.addTo(markersLayer);
     }
 
-    // Auto-fit once when initial coordinates load
     if (!hasFittedOnceRef.current && visibleMembers.length > 0) {
       hasFittedOnceRef.current = true;
       if (visibleMembers.length === 1) {
@@ -226,14 +290,30 @@ export function MapView({
           visibleMembers.map((m) => [m.lat!, m.lng!] as [number, number])
         );
         map.fitBounds(bounds, {
-          paddingTopLeft: [50, 90],
-          paddingBottomRight: [50, 260],
+          paddingTopLeft: [50, 96],
+          paddingBottomRight: [50, 270],
           maxZoom: 16,
           animate: false,
         });
       }
     }
-  }, [members, selectedMemberId, onSelectMember]);
+  }, [members, selectedMemberId, activeRoute, onSelectMember]);
+
+  // Fit map cleanly to active route when user turns on Walk/Bike/Car
+  useEffect(() => {
+    if (!activeRoute || activeRoute.coordinates.length < 2) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const bounds = L.latLngBounds(activeRoute.coordinates);
+    const isDesktop = window.innerWidth >= 760;
+    map.fitBounds(bounds, {
+      paddingTopLeft: isDesktop ? [400, 96] : [48, 96],
+      paddingBottomRight: isDesktop ? [80, 80] : [48, 300],
+      maxZoom: 17,
+      animate: true,
+      duration: 0.65,
+    });
+  }, [activeRoute]);
 
   // Fit all members when requested
   useEffect(() => {
@@ -254,7 +334,7 @@ export function MapView({
     const bounds = L.latLngBounds(coords);
     const isDesktop = window.innerWidth >= 760;
     map.fitBounds(bounds, {
-      paddingTopLeft: isDesktop ? [400, 90] : [50, 96],
+      paddingTopLeft: isDesktop ? [400, 96] : [50, 96],
       paddingBottomRight: isDesktop ? [80, 80] : [50, 270],
       maxZoom: 16,
       animate: true,
