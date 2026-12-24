@@ -56,7 +56,7 @@ import {
   type CircleRealtimeHandle,
 } from './lib/supabase';
 
-const MAP_STYLE_ORDER: MapStyle[] = ['auto', 'light', 'dark', 'osm'];
+const MAP_STYLE_ORDER: MapStyle[] = ['auto', 'light', 'dark', 'satellite'];
 
 export function App() {
   const [configState, setConfigState] = useState(() => resolveSupabaseConfig());
@@ -385,9 +385,9 @@ export function App() {
     saveMapStyle(next);
     const labels: Record<MapStyle, string> = {
       auto: 'Map: Auto (matches device)',
-      light: 'Map: Voyager Light',
-      dark: 'Map: Dark Matter',
-      osm: 'Map: OpenStreetMap',
+      light: 'Map: Street Light',
+      dark: 'Map: Dark Mode',
+      satellite: 'Map: Satellite',
     };
     pushToast(labels[next], 'info');
   };

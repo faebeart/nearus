@@ -1,6 +1,6 @@
 export type Platform = 'ios' | 'android' | 'web';
 
-export type MapStyle = 'auto' | 'light' | 'dark' | 'osm';
+export type MapStyle = 'auto' | 'light' | 'dark' | 'satellite';
 
 export interface SupabaseConfig {
   url: string;

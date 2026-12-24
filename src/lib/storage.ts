@@ -65,8 +65,11 @@ export function clearRuntimeSupabaseConfig(): void {
 export function loadMapStyle(): MapStyle {
   try {
     const val = localStorage.getItem(MAP_STYLE_KEY);
-    if (val === 'auto' || val === 'light' || val === 'dark' || val === 'osm') {
+    if (val === 'auto' || val === 'light' || val === 'dark' || val === 'satellite') {
       return val;
+    }
+    if (val === 'osm') {
+      return 'light';
     }
   } catch {
     // Ignore

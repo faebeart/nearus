@@ -21,7 +21,7 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function resolveEffectiveStyle(style: MapStyle): 'light' | 'dark' | 'osm' {
+function resolveEffectiveStyle(style: MapStyle): 'light' | 'dark' | 'satellite' {
   if (style !== 'auto') return style;
   if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
     return 'dark';
@@ -29,29 +29,22 @@ function resolveEffectiveStyle(style: MapStyle): 'light' | 'dark' | 'osm' {
   return 'light';
 }
 
-function getTileConfig(style: 'light' | 'dark' | 'osm'): {
+function getTileConfig(style: 'light' | 'dark' | 'satellite'): {
   url: string;
   attribution: string;
   maxZoom: number;
 } {
-  if (style === 'dark') {
+  if (style === 'satellite') {
     return {
-      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      maxZoom: 20,
-    };
-  }
-  if (style === 'osm') {
-    return {
-      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenStreetMap contributors',
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      attribution: 'Tiles &copy; Esri',
       maxZoom: 19,
     };
   }
   return {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 20,
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
   };
 }
 
@@ -108,6 +101,7 @@ export function MapView({
 
     const applyTiles = () => {
       const effective = resolveEffectiveStyle(mapStyle);
+      containerRef.current?.classList.toggle('map-dark', effective === 'dark');
       const cfg = getTileConfig(effective);
       if (tileLayerRef.current) {
         map.removeLayer(tileLayerRef.current);
