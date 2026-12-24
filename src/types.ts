@@ -62,6 +62,15 @@ export interface HomePlaceInput {
   label?: string;
 }
 
+export interface DraftPlace {
+  name: string;
+  emoji: string;
+  lat: number;
+  lng: number;
+  radiusM: number;
+  personal: boolean;
+}
+
 export interface RouteResult {
   mode: Exclude<RouteMode, 'air'>;
   coordinates: [number, number][];

@@ -20,6 +20,7 @@ import {
 } from '../types';
 import { detectPlatform, forwardGeocode } from '../lib/geo';
 import { generateInviteCode, getInviteCodeFromUrl, normalizeInviteCode } from '../lib/invite';
+import { MiniMapPicker } from './MiniMapPicker';
 
 interface OnboardingProps {
   supabaseConfigured: boolean;
@@ -457,6 +458,7 @@ export function Onboarding({
                     >
                       <LocateFixed size={14} /> Aktuellen Standort nutzen
                     </button>
+                    <MiniMapPicker value={homePlace} onChange={(next) => setHomePlace(next)} />
                     {homeError && <div className="inline-error">{homeError}</div>}
                     {homePlace && (
                       <div className="home-picked-pill">

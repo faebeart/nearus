@@ -17,6 +17,7 @@ import {
 import {
   QUICK_REPLY_OPTIONS,
   type CircleMember,
+  type DraftPlace,
   type HomePlaceInput,
   type LocationPayload,
   type MapStyle,
@@ -31,6 +32,7 @@ import {
 import { MapView } from './components/MapView';
 import { Onboarding } from './components/Onboarding';
 import { PeopleSheet } from './components/PeopleSheet';
+import { PlacePickerSheet } from './components/PlacePickerSheet';
 import { InviteModal } from './components/InviteModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastStack } from './components/Toast';
@@ -118,6 +120,7 @@ export function App() {
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMapMenu, setShowMapMenu] = useState(false);
+  const [placeDraft, setPlaceDraft] = useState<DraftPlace | null>(null);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [quickReplyBanner, setQuickReplyBanner] = useState<{
     emoji: string;
@@ -601,6 +604,37 @@ export function App() {
     }
   };
 
+  const handleStartPlacePicker = () => {
+    const startLat = selfMember?.lat ?? 47.5596;
+    const startLng = selfMember?.lng ?? 7.5886;
+    setShowSettings(false);
+    setSelectedMemberId(null);
+    setPlaceDraft({
+      name: 'Zuhause',
+      emoji: '🏠',
+      lat: startLat,
+      lng: startLng,
+      radiusM: 120,
+      personal: true,
+    });
+    setCenterTarget({ lat: startLat, lng: startLng, key: Date.now() });
+  };
+
+  const handleSaveDraftPlace = async () => {
+    if (!placeDraft) return;
+    await handleSavePlace({
+      name: placeDraft.name.trim(),
+      emoji: placeDraft.emoji,
+      lat: placeDraft.lat,
+      lng: placeDraft.lng,
+      radiusM: placeDraft.radiusM,
+      personal: placeDraft.personal,
+    });
+    const savedLabel = `${placeDraft.emoji} ${placeDraft.name.trim()}`;
+    setPlaceDraft(null);
+    pushToast(`${savedLabel} gespeichert!`, 'success');
+  };
+
   const handleSavePlace = async (params: {
     name: string;
     emoji: string;
@@ -744,8 +778,16 @@ export function App() {
         members={members}
         places={places}
         activeRoute={activeRoute}
+        draftPlace={placeDraft}
+        onMapPickLocation={
+          placeDraft
+            ? (lat, lng) => setPlaceDraft((prev) => (prev ? { ...prev, lat, lng } : prev))
+            : undefined
+        }
         selectedMemberId={selectedMemberId}
-        onSelectMember={(id) => setSelectedMemberId(id)}
+        onSelectMember={(id) => {
+          if (!placeDraft) setSelectedMemberId(id);
+        }}
         mapStyle={mapStyle}
         fitRequestKey={fitRequestKey}
         centerTarget={centerTarget}
@@ -898,23 +940,35 @@ export function App() {
         </button>
       </div>
 
-      {/* Find My-style People Bottom Sheet */}
-      <PeopleSheet
-        members={members}
-        places={places}
-        selectedMemberId={selectedMemberId}
-        placesById={placesById}
-        routeMode={routeMode}
-        activeRoute={activeRoute}
-        routeLoading={routeLoading}
-        onChangeRouteMode={setRouteMode}
-        onSelectMember={setSelectedMemberId}
-        onCenterMember={handleCenterMember}
-        onPingMember={handlePingMember}
-        onWaveMember={handleWaveMember}
-        onSetQuickStatus={handleSetQuickStatus}
-        nowMs={nowMs}
-      />
+      {/* Place Picker Sheet OR Find My-style People Bottom Sheet */}
+      {placeDraft ? (
+        <PlacePickerSheet
+          draft={placeDraft}
+          self={selfMember}
+          onChange={setPlaceDraft}
+          onFocusCoords={(lat, lng) => setCenterTarget({ lat, lng, key: Date.now() })}
+          onSave={handleSaveDraftPlace}
+          onCancel={() => setPlaceDraft(null)}
+          onToast={pushToast}
+        />
+      ) : (
+        <PeopleSheet
+          members={members}
+          places={places}
+          selectedMemberId={selectedMemberId}
+          placesById={placesById}
+          routeMode={routeMode}
+          activeRoute={activeRoute}
+          routeLoading={routeLoading}
+          onChangeRouteMode={setRouteMode}
+          onSelectMember={setSelectedMemberId}
+          onCenterMember={handleCenterMember}
+          onPingMember={handlePingMember}
+          onWaveMember={handleWaveMember}
+          onSetQuickStatus={handleSetQuickStatus}
+          nowMs={nowMs}
+        />
+      )}
 
       {showInvite && (
         <InviteModal
@@ -933,7 +987,7 @@ export function App() {
           supabaseConfig={configState.config}
           pwa={pwa}
           onUpdateProfile={handleUpdateProfile}
-          onSavePlace={handleSavePlace}
+          onStartPlacePicker={handleStartPlacePicker}
           onDeletePlace={handleDeletePlace}
           onTogglePush={handleTogglePush}
           onLeaveCircle={handleLeaveCircle}

@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { CircleMember, MapStyle, RouteResult, SavedPlace } from '../types';
+import type { CircleMember, DraftPlace, MapStyle, RouteResult, SavedPlace } from '../types';
 import { isFreshLive } from '../lib/geo';
 
 interface MapViewProps {
   members: CircleMember[];
   places: SavedPlace[];
   activeRoute: RouteResult | null;
+  draftPlace?: DraftPlace | null;
+  onMapPickLocation?: (lat: number, lng: number) => void;
   selectedMemberId: string | null;
   onSelectMember: (id: string) => void;
   mapStyle: MapStyle;
@@ -54,6 +56,8 @@ export function MapView({
   members,
   places,
   activeRoute,
+  draftPlace = null,
+  onMapPickLocation,
   selectedMemberId,
   onSelectMember,
   mapStyle,
@@ -66,7 +70,10 @@ export function MapView({
   const placesLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
+  const draftLayerRef = useRef<L.LayerGroup | null>(null);
   const hasFittedOnceRef = useRef(false);
+  const onPickRef = useRef(onMapPickLocation);
+  onPickRef.current = onMapPickLocation;
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -82,11 +89,13 @@ export function MapView({
     const placesLayer = L.layerGroup().addTo(map);
     const overlaysLayer = L.layerGroup().addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
+    const draftLayer = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     placesLayerRef.current = placesLayer;
     overlaysLayerRef.current = overlaysLayer;
     markersLayerRef.current = markersLayer;
+    draftLayerRef.current = draftLayer;
 
     const timer = window.setTimeout(() => map.invalidateSize(), 120);
 
@@ -98,6 +107,7 @@ export function MapView({
       placesLayerRef.current = null;
       markersLayerRef.current = null;
       overlaysLayerRef.current = null;
+      draftLayerRef.current = null;
     };
   }, []);
 
@@ -351,6 +361,65 @@ export function MapView({
       duration: 0.75,
     });
   }, [centerTarget]);
+
+  // Interactive tap-to-place & live draggable radius preview for adding places
+  useEffect(() => {
+    const map = mapRef.current;
+    const draftLayer = draftLayerRef.current;
+    if (!map || !draftLayer) return;
+
+    draftLayer.clearLayers();
+    const isPicking = Boolean(draftPlace);
+    containerRef.current?.classList.toggle('picking-mode', isPicking);
+
+    if (!draftPlace) return;
+
+    const circle = L.circle([draftPlace.lat, draftPlace.lng], {
+      radius: draftPlace.radiusM,
+      color: '#0a84ff',
+      weight: 2,
+      dashArray: '6 6',
+      fillColor: '#0a84ff',
+      fillOpacity: 0.16,
+      interactive: false,
+    }).addTo(draftLayer);
+
+    const draftIcon = L.divIcon({
+      className: 'nearus-draft-wrapper',
+      html: `
+        <div class="nearus-draft-pin">
+          <div class="nearus-draft-avatar">${escapeHtml(draftPlace.emoji || '📍')}</div>
+          <div class="nearus-pin-label">${escapeHtml(draftPlace.name.trim() || 'Neuer Ort')}</div>
+        </div>
+      `,
+      iconSize: [0, 0],
+      iconAnchor: [0, 0],
+    });
+
+    const marker = L.marker([draftPlace.lat, draftPlace.lng], {
+      icon: draftIcon,
+      draggable: true,
+      zIndexOffset: 1100,
+    }).addTo(draftLayer);
+
+    marker.on('drag', () => {
+      circle.setLatLng(marker.getLatLng());
+    });
+
+    marker.on('dragend', () => {
+      const pos = marker.getLatLng();
+      onPickRef.current?.(pos.lat, pos.lng);
+    });
+
+    const handleMapClick = (e: L.LeafletMouseEvent) => {
+      onPickRef.current?.(e.latlng.lat, e.latlng.lng);
+    };
+
+    map.on('click', handleMapClick);
+    return () => {
+      map.off('click', handleMapClick);
+    };
+  }, [draftPlace]);
 
   return <div ref={containerRef} className="map-container" aria-label="Live location map" />;
 }
