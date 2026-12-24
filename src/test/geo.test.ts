@@ -154,3 +154,66 @@ describe('demo mode', () => {
     expect(afterDelete.some((p) => p.name === 'Uni')).toBe(false);
   });
 });
+
+import {
+  clearSession,
+  loadActiveCircleId,
+  loadSessions,
+  removeStoredSession,
+  upsertStoredSession,
+} from '../lib/storage';
+import type { Session } from '../types';
+
+describe('multi-circle storage', () => {
+  const makeStorage = () => {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+      clear: () => map.clear(),
+    };
+  };
+
+  it('migrates legacy single session and manages multiple circles without data loss', () => {
+    const mockStorage = makeStorage();
+    const prev = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage: unknown }).localStorage = mockStorage;
+
+    try {
+      const first: Session = {
+        mode: 'supabase',
+        circleId: 'c1',
+        circleName: 'Wir zwei',
+        memberId: 'm1',
+        deviceToken: 'tok1',
+      };
+      mockStorage.setItem('nearus.session.v1', JSON.stringify(first));
+
+      expect(loadSessions()).toHaveLength(1);
+      expect(loadActiveCircleId()).toBe('c1');
+
+      const second: Session = {
+        mode: 'supabase',
+        circleId: 'c2',
+        circleName: 'Familie',
+        memberId: 'm2',
+        deviceToken: 'tok2',
+      };
+      upsertStoredSession(second);
+
+      expect(loadSessions()).toHaveLength(2);
+      expect(loadActiveCircleId()).toBe('c2');
+
+      const afterRemove = removeStoredSession('c2');
+      expect(afterRemove.sessions).toHaveLength(1);
+      expect(afterRemove.nextActive?.circleId).toBe('c1');
+      expect(loadActiveCircleId()).toBe('c1');
+
+      clearSession();
+      expect(loadSessions()).toHaveLength(0);
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prev;
+    }
+  });
+});

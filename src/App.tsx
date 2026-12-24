@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Crosshair,
   Globe,
   Layers,
   Maximize2,
   Monitor,
   Moon,
+  Plus,
   RefreshCw,
   Settings,
   Sparkles,
@@ -39,6 +41,7 @@ import { ToastStack } from './components/Toast';
 import { useGeolocation } from './hooks/useGeolocation';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { fetchRoute, reverseGeocode } from './lib/geo';
+import { getInviteCodeFromUrl } from './lib/invite';
 import {
   clearPushAuthInSw,
   getExistingPushSubscription,
@@ -58,12 +61,14 @@ import {
   upsertDemoPlace,
 } from './lib/demo';
 import {
-  clearSession,
+  loadActiveCircleId,
   loadMapStyle,
-  loadSession,
+  loadSessions,
+  removeStoredSession,
+  saveActiveCircleId,
   saveMapStyle,
   saveRuntimeSupabaseConfig,
-  saveSession,
+  upsertStoredSession,
 } from './lib/storage';
 import {
   invokeSendPush,
@@ -95,14 +100,33 @@ const MAP_STYLE_OPTIONS: { value: MapStyle; label: string; Icon: typeof Monitor 
 
 export function App() {
   const [configState, setConfigState] = useState(() => resolveSupabaseConfig());
-  const [session, setSession] = useState<Session | null>(() => loadSession());
+  const [sessions, setSessions] = useState<Session[]>(() => loadSessions());
+  const [activeCircleId, setActiveCircleId] = useState<string | null>(() => {
+    const list = loadSessions();
+    const saved = loadActiveCircleId();
+    return list.find((s) => s.circleId === saved)?.circleId ?? list[0]?.circleId ?? null;
+  });
+  const [showAddCircle, setShowAddCircle] = useState(() => {
+    const list = loadSessions();
+    const urlCode = getInviteCodeFromUrl();
+    if (!urlCode) return false;
+    return !list.some((s) => s.inviteCode?.toUpperCase() === urlCode);
+  });
+  const session = useMemo(
+    () => sessions.find((s) => s.circleId === activeCircleId) ?? sessions[0] ?? null,
+    [sessions, activeCircleId]
+  );
   const [members, setMembers] = useState<CircleMember[]>(() => {
-    const existing = loadSession();
-    return existing?.mode === 'demo' ? getDemoMembers() : [];
+    const list = loadSessions();
+    const saved = loadActiveCircleId();
+    const active = list.find((s) => s.circleId === saved) ?? list[0] ?? null;
+    return active?.mode === 'demo' ? getDemoMembers() : [];
   });
   const [places, setPlaces] = useState<SavedPlace[]>(() => {
-    const existing = loadSession();
-    return existing?.mode === 'demo' ? getDemoPlaces() : [];
+    const list = loadSessions();
+    const saved = loadActiveCircleId();
+    const active = list.find((s) => s.circleId === saved) ?? list[0] ?? null;
+    return active?.mode === 'demo' ? getDemoPlaces() : [];
   });
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [routeMode, setRouteMode] = useState<RouteMode>('air');
@@ -120,6 +144,7 @@ export function App() {
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMapMenu, setShowMapMenu] = useState(false);
+  const [showCircleMenu, setShowCircleMenu] = useState(false);
   const [placeDraft, setPlaceDraft] = useState<DraftPlace | null>(null);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [quickReplyBanner, setQuickReplyBanner] = useState<{
@@ -139,6 +164,7 @@ export function App() {
   const lastHandledPingRef = useRef<string | null>(null);
   const lastHandledWaveRef = useRef<string | null>(null);
   const mapMenuRef = useRef<HTMLDivElement | null>(null);
+  const circleMenuRef = useRef<HTMLDivElement | null>(null);
   const pwa = usePwaInstall();
 
   const pushToast = useCallback(
@@ -301,9 +327,12 @@ export function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed';
       if (/invalid or expired/i.test(msg)) {
-        clearSession();
-        void clearPushAuthInSw();
-        setSession(null);
+        const { sessions: nextList, nextActive } = removeStoredSession(session.circleId);
+        setSessions(nextList);
+        setActiveCircleId(nextActive?.circleId ?? null);
+        if (!nextActive) {
+          void clearPushAuthInSw();
+        }
         setMembers([]);
         setPlaces([]);
         pushToast('Your circle session expired. Please rejoin with the code.', 'warning');
@@ -338,12 +367,19 @@ export function App() {
         await rpcUpdateMyLocation(session.deviceToken, payload);
         realtimeRef.current?.notifyRefresh();
         await fetchMembers();
+
+        // Keep other joined Supabase circles fresh in the background
+        for (const other of sessions) {
+          if (other.mode === 'supabase' && other.circleId !== session.circleId) {
+            void rpcUpdateMyLocation(other.deviceToken, payload).catch(() => {});
+          }
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to share location';
         pushToast(msg, 'error');
       }
     },
-    [session, fetchMembers, pushToast]
+    [session, sessions, fetchMembers, pushToast]
   );
 
   const geo = useGeolocation({
@@ -459,8 +495,15 @@ export function App() {
       memberId: res.member_id,
       deviceToken: res.device_token,
     };
-    saveSession(nextSession);
-    setSession(nextSession);
+    const nextSessions = upsertStoredSession(nextSession);
+    setSessions(nextSessions);
+    setActiveCircleId(nextSession.circleId);
+    setShowAddCircle(false);
+    setSelectedMemberId(null);
+    setPlacesById({});
+    setMembers([]);
+    setPlaces([]);
+    setFitRequestKey((k) => k + 1);
     setShowInvite(true);
     pushToast(`Created "${res.circle_name}"! Share the code with your friend.`, 'success');
   };
@@ -483,8 +526,15 @@ export function App() {
       memberId: res.member_id,
       deviceToken: res.device_token,
     };
-    saveSession(nextSession);
-    setSession(nextSession);
+    const nextSessions = upsertStoredSession(nextSession);
+    setSessions(nextSessions);
+    setActiveCircleId(nextSession.circleId);
+    setShowAddCircle(false);
+    setSelectedMemberId(null);
+    setPlacesById({});
+    setMembers([]);
+    setPlaces([]);
+    setFitRequestKey((k) => k + 1);
     if (window.location.search.includes('code=')) {
       const cleanUrl = `${window.location.origin}${window.location.pathname}`;
       window.history.replaceState({}, '', cleanUrl);
@@ -504,8 +554,12 @@ export function App() {
       members: demoMembers,
       places: demoPlaces,
     } = createDemoSession(params);
-    saveSession(demoSession);
-    setSession(demoSession);
+    const nextSessions = upsertStoredSession(demoSession);
+    setSessions(nextSessions);
+    setActiveCircleId(demoSession.circleId);
+    setShowAddCircle(false);
+    setSelectedMemberId(null);
+    setPlacesById({});
     setMembers(demoMembers);
     setPlaces(demoPlaces);
     setFitRequestKey((k) => k + 1);
@@ -686,28 +740,61 @@ export function App() {
     }
   };
 
+  const handleSwitchCircle = (circleId: string) => {
+    setShowCircleMenu(false);
+    if (circleId === session?.circleId) return;
+    const target = sessions.find((s) => s.circleId === circleId);
+    if (!target) return;
+    saveActiveCircleId(circleId);
+    setActiveCircleId(circleId);
+    setSelectedMemberId(null);
+    setPlaceDraft(null);
+    setRouteMode('air');
+    setActiveRoute(null);
+    setPlacesById({});
+    setQuickReplyBanner(null);
+    if (target.mode === 'demo') {
+      setMembers(getDemoMembers());
+      setPlaces(getDemoPlaces());
+    } else {
+      setMembers([]);
+      setPlaces([]);
+    }
+    setFitRequestKey((k) => k + 1);
+  };
+
   const handleLeaveCircle = async () => {
     if (!session) return;
     try {
       if (session.mode === 'supabase') {
         await rpcLeaveCircle(session.deviceToken);
         realtimeRef.current?.notifyRefresh();
-        void clearPushAuthInSw();
       } else {
         clearDemoData();
       }
     } catch {
       // Clear local session regardless
     }
-    clearSession();
-    setSession(null);
-    setMembers([]);
-    setPlaces([]);
+    const { sessions: nextSessions, nextActive } = removeStoredSession(session.circleId);
+    setSessions(nextSessions);
+    setActiveCircleId(nextActive?.circleId ?? null);
+    if (!nextActive) {
+      void clearPushAuthInSw();
+      setMembers([]);
+      setPlaces([]);
+    } else if (nextActive.mode === 'demo') {
+      setMembers(getDemoMembers());
+      setPlaces(getDemoPlaces());
+    } else {
+      setMembers([]);
+      setPlaces([]);
+    }
     setSelectedMemberId(null);
     setPlacesById({});
     setQuickReplyBanner(null);
     setShowSettings(false);
     setShowInvite(false);
+    setFitRequestKey((k) => k + 1);
     pushToast('Left the circle', 'info');
   };
 
@@ -736,13 +823,24 @@ export function App() {
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [showMapMenu]);
 
+  useEffect(() => {
+    if (!showCircleMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (circleMenuRef.current && !circleMenuRef.current.contains(e.target as Node)) {
+        setShowCircleMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [showCircleMenu]);
+
   const selectMapStyle = (style: MapStyle) => {
     setMapStyle(style);
     saveMapStyle(style);
     setShowMapMenu(false);
   };
 
-  if (!session) {
+  if (!session || showAddCircle) {
     return (
       <>
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -753,6 +851,7 @@ export function App() {
           onJoinCircle={handleJoinCircle}
           onStartDemo={handleStartDemo}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
+          onCancel={sessions.length > 0 ? () => setShowAddCircle(false) : undefined}
         />
       </>
     );
@@ -829,12 +928,65 @@ export function App() {
 
       {/* Top HUD */}
       <header className="hud-top">
-        <div className="glass-pill">
-          <span className={`brand-dot ${statusDotClass}`} />
-          <div className="brand-meta">
-            <span className="brand-title">{session.circleName}</span>
-            <span className="brand-sub">{statusLabel}</span>
-          </div>
+        <div className="circle-switcher-anchor" ref={circleMenuRef}>
+          <button
+            type="button"
+            className="glass-pill clickable"
+            onClick={() => setShowCircleMenu((open) => !open)}
+            aria-expanded={showCircleMenu}
+            aria-haspopup="menu"
+            aria-label="Circle wechseln oder hinzufügen"
+          >
+            <span className={`brand-dot ${statusDotClass}`} />
+            <div className="brand-meta" style={{ textAlign: 'left' }}>
+              <span className="brand-title">{session.circleName}</span>
+              <span className="brand-sub">{statusLabel}</span>
+            </div>
+            <ChevronDown
+              size={15}
+              color="var(--text-secondary)"
+              style={{
+                marginLeft: '2px',
+                transform: showCircleMenu ? 'rotate(180deg)' : undefined,
+                transition: 'transform 0.16s ease',
+              }}
+            />
+          </button>
+
+          {showCircleMenu && (
+            <div className="circle-menu-popover" role="menu" aria-label="Deine Circles">
+              {sessions.map((s) => {
+                const isActive = s.circleId === session.circleId;
+                return (
+                  <button
+                    key={s.circleId}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    className={`circle-menu-item ${isActive ? 'selected' : ''}`}
+                    onClick={() => handleSwitchCircle(s.circleId)}
+                  >
+                    <span className="circle-menu-name">{s.circleName}</span>
+                    {s.mode === 'demo' && <span className="platform-chip">Demo</span>}
+                    {isActive && <Check size={15} className="map-style-check" />}
+                  </button>
+                );
+              })}
+              <div className="circle-menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="circle-menu-item add"
+                onClick={() => {
+                  setShowCircleMenu(false);
+                  setShowAddCircle(true);
+                }}
+              >
+                <Plus size={15} />
+                <span>Neuen Circle hinzufügen</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="hud-actions-row">
@@ -990,6 +1142,10 @@ export function App() {
           onStartPlacePicker={handleStartPlacePicker}
           onDeletePlace={handleDeletePlace}
           onTogglePush={handleTogglePush}
+          onAddCircle={() => {
+            setShowSettings(false);
+            setShowAddCircle(true);
+          }}
           onLeaveCircle={handleLeaveCircle}
           onSaveSupabaseConfig={handleSaveSupabaseConfig}
           onClose={() => setShowSettings(false)}

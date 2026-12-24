@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   ChevronDown,
   ChevronUp,
@@ -50,6 +51,7 @@ interface OnboardingProps {
     homePlace?: HomePlaceInput | null;
   }) => void;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
+  onCancel?: () => void;
 }
 
 export function Onboarding({
@@ -59,6 +61,7 @@ export function Onboarding({
   onJoinCircle,
   onStartDemo,
   onSaveSupabaseConfig,
+  onCancel,
 }: OnboardingProps) {
   const urlCode = getInviteCodeFromUrl();
   const [tab, setTab] = useState<'create' | 'join'>(urlCode ? 'join' : 'create');
@@ -190,6 +193,15 @@ export function Onboarding({
   return (
     <div className="onboarding-page">
       <div className="onboarding-card">
+        {onCancel && (
+          <button
+            type="button"
+            className="text-btn onboarding-back-btn"
+            onClick={onCancel}
+          >
+            <ArrowLeft size={16} /> Zurück zur Karte
+          </button>
+        )}
         <div className="onboarding-hero">
           <img
             src="./icons/icon-192.png"

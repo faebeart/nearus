@@ -43,6 +43,7 @@ interface SettingsModalProps {
   onStartPlacePicker: () => void;
   onDeletePlace: (placeId: string) => Promise<void>;
   onTogglePush: () => Promise<void>;
+  onAddCircle: () => void;
   onLeaveCircle: () => Promise<void>;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
   onClose: () => void;
@@ -60,6 +61,7 @@ export function SettingsModal({
   onStartPlacePicker,
   onDeletePlace,
   onTogglePush,
+  onAddCircle,
   onLeaveCircle,
   onSaveSupabaseConfig,
   onClose,
@@ -477,11 +479,18 @@ export function SettingsModal({
           </div>
         )}
 
-        {/* Leave Circle */}
+        {/* Circle Management */}
         <div className="settings-section">
           <h3 className="section-title">
             <LogOut size={13} /> Circle
           </h3>
+          <button
+            type="button"
+            className="action-btn primary"
+            onClick={onAddCircle}
+          >
+            <Plus size={15} /> Neuen Circle hinzufügen
+          </button>
           {confirmLeave ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <p className="helper-text">
