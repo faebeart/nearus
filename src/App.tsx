@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Crosshair,
+  Globe,
   Layers,
   Maximize2,
+  Monitor,
+  Moon,
   RefreshCw,
   Settings,
   Sparkles,
+  Sun,
   UserPlus,
 } from 'lucide-react';
 import type {
@@ -56,7 +61,12 @@ import {
   type CircleRealtimeHandle,
 } from './lib/supabase';
 
-const MAP_STYLE_ORDER: MapStyle[] = ['auto', 'light', 'dark', 'satellite'];
+const MAP_STYLE_OPTIONS: { value: MapStyle; label: string; Icon: typeof Monitor }[] = [
+  { value: 'auto', label: 'Auto', Icon: Monitor },
+  { value: 'light', label: 'Light', Icon: Sun },
+  { value: 'dark', label: 'Dark', Icon: Moon },
+  { value: 'satellite', label: 'Satellite', Icon: Globe },
+];
 
 export function App() {
   const [configState, setConfigState] = useState(() => resolveSupabaseConfig());
@@ -76,12 +86,14 @@ export function App() {
   const [placesById, setPlacesById] = useState<Record<string, string>>({});
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showMapMenu, setShowMapMenu] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const realtimeRef = useRef<CircleRealtimeHandle | null>(null);
   const lastHandledPingRef = useRef<string | null>(null);
+  const mapMenuRef = useRef<HTMLDivElement | null>(null);
   const pwa = usePwaInstall();
 
   const pushToast = useCallback(
@@ -378,18 +390,21 @@ export function App() {
     }
   };
 
-  const cycleMapStyle = () => {
-    const idx = MAP_STYLE_ORDER.indexOf(mapStyle);
-    const next = MAP_STYLE_ORDER[(idx + 1) % MAP_STYLE_ORDER.length];
-    setMapStyle(next);
-    saveMapStyle(next);
-    const labels: Record<MapStyle, string> = {
-      auto: 'Map: Auto (matches device)',
-      light: 'Map: Street Light',
-      dark: 'Map: Dark Mode',
-      satellite: 'Map: Satellite',
+  useEffect(() => {
+    if (!showMapMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (mapMenuRef.current && !mapMenuRef.current.contains(e.target as Node)) {
+        setShowMapMenu(false);
+      }
     };
-    pushToast(labels[next], 'info');
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [showMapMenu]);
+
+  const selectMapStyle = (style: MapStyle) => {
+    setMapStyle(style);
+    saveMapStyle(style);
+    setShowMapMenu(false);
   };
 
   if (!session) {
@@ -500,15 +515,40 @@ export function App() {
         >
           <Crosshair size={18} />
         </button>
-        <button
-          type="button"
-          className="icon-fab"
-          onClick={cycleMapStyle}
-          aria-label="Switch map style"
-          title="Switch map style"
-        >
-          <Layers size={18} />
-        </button>
+        <div className="map-style-anchor" ref={mapMenuRef}>
+          <button
+            type="button"
+            className={`icon-fab ${showMapMenu ? 'active' : ''}`}
+            onClick={() => setShowMapMenu((open) => !open)}
+            aria-label="Choose map style"
+            aria-expanded={showMapMenu}
+            aria-haspopup="menu"
+            title="Choose map style"
+          >
+            <Layers size={18} />
+          </button>
+          {showMapMenu && (
+            <div className="map-style-popover" role="menu" aria-label="Map styles">
+              {MAP_STYLE_OPTIONS.map(({ value, label, Icon }) => {
+                const selected = mapStyle === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    className={`map-style-option ${selected ? 'selected' : ''}`}
+                    onClick={() => selectMapStyle(value)}
+                  >
+                    <Icon size={15} />
+                    <span>{label}</span>
+                    {selected && <Check size={15} className="map-style-check" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           className="icon-fab"
