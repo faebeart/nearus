@@ -1,0 +1,282 @@
+import { useEffect, useRef } from 'react';
+import L from 'leaflet';
+import type { CircleMember, MapStyle } from '../types';
+import { isFreshLive } from '../lib/geo';
+
+interface MapViewProps {
+  members: CircleMember[];
+  selectedMemberId: string | null;
+  onSelectMember: (id: string) => void;
+  mapStyle: MapStyle;
+  fitRequestKey: number;
+  centerTarget: { lat: number; lng: number; key: number } | null;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveEffectiveStyle(style: MapStyle): 'light' | 'dark' | 'osm' {
+  if (style !== 'auto') return style;
+  if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
+function getTileConfig(style: 'light' | 'dark' | 'osm'): {
+  url: string;
+  attribution: string;
+  maxZoom: number;
+} {
+  if (style === 'dark') {
+    return {
+      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+      maxZoom: 20,
+    };
+  }
+  if (style === 'osm') {
+    return {
+      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    };
+  }
+  return {
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 20,
+  };
+}
+
+export function MapView({
+  members,
+  selectedMemberId,
+  onSelectMember,
+  mapStyle,
+  fitRequestKey,
+  centerTarget,
+}: MapViewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
+  const hasFittedOnceRef = useRef(false);
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [52.52, 13.405],
+      zoom: 13,
+      zoomControl: false,
+      attributionControl: true,
+    });
+
+    const markersLayer = L.layerGroup().addTo(map);
+    const overlaysLayer = L.layerGroup().addTo(map);
+
+    mapRef.current = map;
+    markersLayerRef.current = markersLayer;
+    overlaysLayerRef.current = overlaysLayer;
+
+    // Ensure accurate sizing after mobile address bar / layout settles
+    const timer = window.setTimeout(() => map.invalidateSize(), 120);
+
+    return () => {
+      window.clearTimeout(timer);
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      markersLayerRef.current = null;
+      overlaysLayerRef.current = null;
+    };
+  }, []);
+
+  // Swap tile layer when map style or OS color scheme changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const applyTiles = () => {
+      const effective = resolveEffectiveStyle(mapStyle);
+      const cfg = getTileConfig(effective);
+      if (tileLayerRef.current) {
+        map.removeLayer(tileLayerRef.current);
+      }
+      tileLayerRef.current = L.tileLayer(cfg.url, {
+        attribution: cfg.attribution,
+        maxZoom: cfg.maxZoom,
+      }).addTo(map);
+    };
+
+    applyTiles();
+
+    if (mapStyle === 'auto' && typeof window !== 'undefined') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const listener = () => applyTiles();
+      mq.addEventListener('change', listener);
+      return () => mq.removeEventListener('change', listener);
+    }
+  }, [mapStyle]);
+
+  // Render markers, accuracy rings, and distance line
+  useEffect(() => {
+    const map = mapRef.current;
+    const markersLayer = markersLayerRef.current;
+    const overlaysLayer = overlaysLayerRef.current;
+    if (!map || !markersLayer || !overlaysLayer) return;
+
+    markersLayer.clearLayers();
+    overlaysLayer.clearLayers();
+
+    const visibleMembers = members.filter(
+      (m) =>
+        m.lat !== null &&
+        m.lng !== null &&
+        Number.isFinite(m.lat) &&
+        Number.isFinite(m.lng) &&
+        (m.is_self || m.is_sharing)
+    );
+
+    const selfMember = visibleMembers.find((m) => m.is_self);
+    const selectedMember = visibleMembers.find((m) => m.id === selectedMemberId);
+
+    // Accuracy circle + connecting line for selected friend
+    if (selectedMember && selectedMember.lat !== null && selectedMember.lng !== null) {
+      if (selectedMember.accuracy && selectedMember.accuracy > 5) {
+        L.circle([selectedMember.lat, selectedMember.lng], {
+          radius: Math.min(selectedMember.accuracy, 500),
+          color: selectedMember.avatar_color,
+          weight: 1.5,
+          opacity: 0.45,
+          fillColor: selectedMember.avatar_color,
+          fillOpacity: 0.12,
+        }).addTo(overlaysLayer);
+      }
+
+      if (
+        selfMember &&
+        !selectedMember.is_self &&
+        selfMember.lat !== null &&
+        selfMember.lng !== null
+      ) {
+        L.polyline(
+          [
+            [selfMember.lat, selfMember.lng],
+            [selectedMember.lat, selectedMember.lng],
+          ],
+          {
+            color: selectedMember.avatar_color,
+            weight: 2.5,
+            opacity: 0.72,
+            dashArray: '6 8',
+          }
+        ).addTo(overlaysLayer);
+      }
+    }
+
+    for (const member of visibleMembers) {
+      if (member.lat === null || member.lng === null) continue;
+      const isSelected = member.id === selectedMemberId;
+      const live = isFreshLive(member.last_updated_at) && member.is_sharing;
+      const ghost = !member.is_sharing;
+      const labelText = member.is_self ? 'You' : member.display_name;
+
+      const icon = L.divIcon({
+        className: 'nearus-marker-wrapper',
+        html: `
+          <div class="nearus-pin ${isSelected ? 'selected' : ''} ${live ? 'live' : 'stale'} ${
+            ghost ? 'ghost' : ''
+          }" style="--pin-color: ${escapeHtml(member.avatar_color)}">
+            <div class="nearus-pin-ring"></div>
+            <div class="nearus-pin-avatar">
+              <span>${escapeHtml(member.avatar_emoji)}</span>
+              <span class="nearus-pin-dot"></span>
+            </div>
+            <div class="nearus-pin-label">${escapeHtml(labelText)}</div>
+          </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+
+      const marker = L.marker([member.lat, member.lng], {
+        icon,
+        zIndexOffset: isSelected ? 900 : member.is_self ? 500 : 300,
+      });
+
+      marker.on('click', () => {
+        onSelectMember(member.id);
+      });
+
+      marker.addTo(markersLayer);
+    }
+
+    // Auto-fit once when initial coordinates load
+    if (!hasFittedOnceRef.current && visibleMembers.length > 0) {
+      hasFittedOnceRef.current = true;
+      if (visibleMembers.length === 1) {
+        const only = visibleMembers[0];
+        map.setView([only.lat!, only.lng!], 15, { animate: false });
+      } else {
+        const bounds = L.latLngBounds(
+          visibleMembers.map((m) => [m.lat!, m.lng!] as [number, number])
+        );
+        map.fitBounds(bounds, {
+          paddingTopLeft: [50, 90],
+          paddingBottomRight: [50, 260],
+          maxZoom: 16,
+          animate: false,
+        });
+      }
+    }
+  }, [members, selectedMemberId, onSelectMember]);
+
+  // Fit all members when requested
+  useEffect(() => {
+    if (fitRequestKey === 0) return;
+    const map = mapRef.current;
+    if (!map) return;
+
+    const coords = members
+      .filter((m) => m.lat !== null && m.lng !== null && (m.is_self || m.is_sharing))
+      .map((m) => [m.lat!, m.lng!] as [number, number]);
+
+    if (coords.length === 0) return;
+    if (coords.length === 1) {
+      map.flyTo(coords[0], 15, { duration: 0.7 });
+      return;
+    }
+
+    const bounds = L.latLngBounds(coords);
+    const isDesktop = window.innerWidth >= 760;
+    map.fitBounds(bounds, {
+      paddingTopLeft: isDesktop ? [400, 90] : [50, 96],
+      paddingBottomRight: isDesktop ? [80, 80] : [50, 270],
+      maxZoom: 16,
+      animate: true,
+      duration: 0.7,
+    });
+  }, [fitRequestKey, members]);
+
+  // Fly to a specific target when requested
+  useEffect(() => {
+    if (!centerTarget) return;
+    const map = mapRef.current;
+    if (!map) return;
+    map.flyTo([centerTarget.lat, centerTarget.lng], Math.max(map.getZoom(), 15), {
+      duration: 0.75,
+    });
+  }, [centerTarget]);
+
+  return <div ref={containerRef} className="map-container" aria-label="Live location map" />;
+}
