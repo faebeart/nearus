@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nearus-shell-v2';
+const CACHE_NAME = 'nearus-shell-v3';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -48,7 +48,7 @@ self.addEventListener('fetch', (event) => {
   // Network-first for navigation so users always receive the latest build
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
