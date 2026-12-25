@@ -13,6 +13,7 @@ interface MapViewProps {
   onSelectMember: (id: string) => void;
   mapStyle: MapStyle;
   fitRequestKey: number;
+  fitRouteKey?: number;
   centerTarget: { lat: number; lng: number; key: number } | null;
 }
 
@@ -62,6 +63,7 @@ export function MapView({
   onSelectMember,
   mapStyle,
   fitRequestKey,
+  fitRouteKey = 0,
   centerTarget,
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +74,10 @@ export function MapView({
   const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
   const draftLayerRef = useRef<L.LayerGroup | null>(null);
   const hasFittedOnceRef = useRef(false);
+  const pendingFitRef = useRef(false);
+  const lastFittedRouteKeyRef = useRef(0);
+  const membersRef = useRef(members);
+  membersRef.current = members;
   const onPickRef = useRef(onMapPickLocation);
   onPickRef.current = onMapPickLocation;
 
@@ -290,8 +296,9 @@ export function MapView({
       marker.addTo(markersLayer);
     }
 
-    if (!hasFittedOnceRef.current && visibleMembers.length > 0) {
+    if ((!hasFittedOnceRef.current || pendingFitRef.current) && visibleMembers.length > 0) {
       hasFittedOnceRef.current = true;
+      pendingFitRef.current = false;
       if (visibleMembers.length === 1) {
         const only = visibleMembers[0];
         map.setView([only.lat!, only.lng!], 15, { animate: false });
@@ -299,9 +306,10 @@ export function MapView({
         const bounds = L.latLngBounds(
           visibleMembers.map((m) => [m.lat!, m.lng!] as [number, number])
         );
+        const isDesktop = window.innerWidth >= 760;
         map.fitBounds(bounds, {
-          paddingTopLeft: [50, 96],
-          paddingBottomRight: [50, 270],
+          paddingTopLeft: isDesktop ? [400, 96] : [50, 96],
+          paddingBottomRight: isDesktop ? [80, 80] : [50, 270],
           maxZoom: 16,
           animate: false,
         });
@@ -309,11 +317,19 @@ export function MapView({
     }
   }, [members, selectedMemberId, activeRoute, onSelectMember]);
 
-  // Fit map cleanly to active route when user turns on Walk/Bike/Car
+  // Fit map to active route ONLY when the user explicitly selects Walk/Bike/Car
   useEffect(() => {
-    if (!activeRoute || activeRoute.coordinates.length < 2) return;
+    if (
+      fitRouteKey === 0 ||
+      fitRouteKey === lastFittedRouteKeyRef.current ||
+      !activeRoute ||
+      activeRoute.coordinates.length < 2
+    ) {
+      return;
+    }
     const map = mapRef.current;
     if (!map) return;
+    lastFittedRouteKeyRef.current = fitRouteKey;
     const bounds = L.latLngBounds(activeRoute.coordinates);
     const isDesktop = window.innerWidth >= 760;
     map.fitBounds(bounds, {
@@ -323,19 +339,23 @@ export function MapView({
       animate: true,
       duration: 0.65,
     });
-  }, [activeRoute]);
+  }, [fitRouteKey, activeRoute]);
 
-  // Fit all members when requested
+  // Fit all members ONLY when explicitly requested (never on live GPS ticks)
   useEffect(() => {
     if (fitRequestKey === 0) return;
     const map = mapRef.current;
     if (!map) return;
 
-    const coords = members
+    const coords = membersRef.current
       .filter((m) => m.lat !== null && m.lng !== null && (m.is_self || m.is_sharing))
       .map((m) => [m.lat!, m.lng!] as [number, number]);
 
-    if (coords.length === 0) return;
+    if (coords.length === 0) {
+      pendingFitRef.current = true;
+      return;
+    }
+    pendingFitRef.current = false;
     if (coords.length === 1) {
       map.flyTo(coords[0], 15, { duration: 0.7 });
       return;
@@ -350,7 +370,7 @@ export function MapView({
       animate: true,
       duration: 0.7,
     });
-  }, [fitRequestKey, members]);
+  }, [fitRequestKey]);
 
   // Fly to a specific target when requested
   useEffect(() => {

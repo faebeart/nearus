@@ -40,7 +40,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ToastStack } from './components/Toast';
 import { useGeolocation } from './hooks/useGeolocation';
 import { usePwaInstall } from './hooks/usePwaInstall';
-import { fetchRoute, reverseGeocode } from './lib/geo';
+import { fetchRoute, haversineMeters, reverseGeocode } from './lib/geo';
 import { getInviteCodeFromUrl } from './lib/invite';
 import {
   clearPushAuthInSw,
@@ -130,6 +130,7 @@ export function App() {
   });
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [routeMode, setRouteMode] = useState<RouteMode>('air');
+  const [routeFitKey, setRouteFitKey] = useState(0);
   const [activeRoute, setActiveRoute] = useState<RouteResult | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
 
@@ -163,6 +164,15 @@ export function App() {
   const realtimeRef = useRef<CircleRealtimeHandle | null>(null);
   const lastHandledPingRef = useRef<string | null>(null);
   const lastHandledWaveRef = useRef<string | null>(null);
+  const lastRouteRef = useRef<{
+    mode: RouteMode;
+    targetId: string;
+    fromLat: number;
+    fromLng: number;
+    toLat: number;
+    toLng: number;
+    fetchedAt: number;
+  } | null>(null);
   const mapMenuRef = useRef<HTMLDivElement | null>(null);
   const circleMenuRef = useRef<HTMLDivElement | null>(null);
   const pwa = usePwaInstall();
@@ -232,13 +242,21 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
+  const handleChangeRouteMode = useCallback((mode: RouteMode) => {
+    setRouteMode(mode);
+    if (mode !== 'air') {
+      setRouteFitKey((k) => k + 1);
+    }
+  }, []);
+
   // Reset optional route when switching/deselecting friend
   useEffect(() => {
     setRouteMode('air');
     setActiveRoute(null);
+    lastRouteRef.current = null;
   }, [selectedMemberId]);
 
-  // Fetch optional OSRM route when user picks Walk / Bike / Car
+  // Fetch and live-update OSRM route when Walk / Bike / Car is active
   useEffect(() => {
     if (
       routeMode === 'air' ||
@@ -253,36 +271,84 @@ export function App() {
     ) {
       setActiveRoute(null);
       setRouteLoading(false);
+      lastRouteRef.current = null;
       return;
     }
 
+    const fromLat = selfMember.lat;
+    const fromLng = selfMember.lng;
+    const toLat = selectedMember.lat;
+    const toLng = selectedMember.lng;
+    const targetId = selectedMember.id;
+    const prev = lastRouteRef.current;
+    const isInitial = !prev || prev.mode !== routeMode || prev.targetId !== targetId;
+
+    if (!isInitial) {
+      const selfMoved = haversineMeters(prev.fromLat, prev.fromLng, fromLat, fromLng);
+      const friendMoved = haversineMeters(prev.toLat, prev.toLng, toLat, toLng);
+      if (selfMoved < 12 && friendMoved < 12) {
+        return;
+      }
+    }
+
     let cancelled = false;
-    setRouteLoading(true);
-    void fetchRoute(
-      routeMode,
-      selfMember.lat,
-      selfMember.lng,
-      selectedMember.lat,
-      selectedMember.lng
-    )
-      .then((res) => {
-        if (cancelled) return;
-        setActiveRoute(res);
-        if (!res) {
-          pushToast('Route konnte gerade nicht berechnet werden.', 'warning');
-          setRouteMode('air');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRouteLoading(false);
-      });
+    let timerId: number | undefined;
+
+    const runFetch = () => {
+      if (isInitial) {
+        setRouteLoading(true);
+      }
+      void fetchRoute(routeMode, fromLat, fromLng, toLat, toLng)
+        .then((res) => {
+          if (cancelled) return;
+          if (res) {
+            lastRouteRef.current = {
+              mode: routeMode,
+              targetId,
+              fromLat,
+              fromLng,
+              toLat,
+              toLng,
+              fetchedAt: Date.now(),
+            };
+            setActiveRoute(res);
+          } else if (isInitial) {
+            pushToast('Route konnte gerade nicht berechnet werden.', 'warning');
+            setRouteMode('air');
+          }
+        })
+        .finally(() => {
+          if (!cancelled && isInitial) {
+            setRouteLoading(false);
+          }
+        });
+    };
+
+    const elapsed = prev ? Date.now() - prev.fetchedAt : Infinity;
+    const minIntervalMs = 4000;
+    if (!isInitial && elapsed < minIntervalMs) {
+      timerId = window.setTimeout(runFetch, minIntervalMs - elapsed);
+    } else {
+      runFetch();
+    }
 
     return () => {
       cancelled = true;
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
     };
-    // Only recompute when mode or selected member changes (avoid spamming OSRM on GPS ticks)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeMode, selectedMember?.id]);
+  }, [
+    routeMode,
+    selectedMember?.id,
+    selectedMember?.is_self,
+    selectedMember?.is_sharing,
+    selectedMember?.lat,
+    selectedMember?.lng,
+    selfMember?.lat,
+    selfMember?.lng,
+    pushToast,
+  ]);
 
   // Reverse-geocode members smoothly when coordinates change
   useEffect(() => {
@@ -889,6 +955,7 @@ export function App() {
         }}
         mapStyle={mapStyle}
         fitRequestKey={fitRequestKey}
+        fitRouteKey={routeFitKey}
         centerTarget={centerTarget}
       />
 
@@ -1112,7 +1179,7 @@ export function App() {
           routeMode={routeMode}
           activeRoute={activeRoute}
           routeLoading={routeLoading}
-          onChangeRouteMode={setRouteMode}
+          onChangeRouteMode={handleChangeRouteMode}
           onSelectMember={setSelectedMemberId}
           onCenterMember={handleCenterMember}
           onPingMember={handlePingMember}

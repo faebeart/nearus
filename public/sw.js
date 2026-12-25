@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nearus-shell-v7';
+const CACHE_NAME = 'nearus-shell-v8';
 const PUSH_AUTH_CACHE = 'nearus-push-auth-v1';
 const PUSH_AUTH_KEY = './__nearus_push_auth__';
 
