@@ -49,6 +49,7 @@ import {
   subscribeToWebPush,
   syncPushAuthToSw,
   unsubscribeFromWebPush,
+  withTimeout,
 } from './lib/push';
 import {
   clearDemoData,
@@ -791,11 +792,16 @@ export function App() {
     }
   };
 
-  const handleTogglePush = async () => {
+  const handleTogglePush = async (onStep?: (step: string) => void) => {
     if (!session || session.mode !== 'supabase') return;
     if (pushEnabled) {
+      onStep?.('Push deaktivieren…');
       await unsubscribeFromWebPush();
-      await rpcSavePushSubscription(session.deviceToken, null);
+      await withTimeout(
+        rpcSavePushSubscription(session.deviceToken, null),
+        10_000,
+        'Supabase hat beim Entfernen nicht geantwortet (Timeout).'
+      );
       for (const other of sessions) {
         if (other.mode === 'supabase' && other.circleId !== session.circleId) {
           void rpcSavePushSubscription(other.deviceToken, null).catch(() => {});
@@ -804,9 +810,14 @@ export function App() {
       setPushEnabled(false);
       pushToast('Push-Benachrichtigungen deaktiviert', 'info');
     } else {
-      const sub = await subscribeToWebPush();
+      const sub = await subscribeToWebPush(onStep);
+      onStep?.('5/5 In Supabase speichern…');
       const subJson = sub.toJSON();
-      await rpcSavePushSubscription(session.deviceToken, subJson);
+      await withTimeout(
+        rpcSavePushSubscription(session.deviceToken, subJson),
+        10_000,
+        'Push-Abo konnte nicht in Supabase gespeichert werden (bitte schema.sql prüfen).'
+      );
       for (const other of sessions) {
         if (other.mode === 'supabase' && other.circleId !== session.circleId) {
           void rpcSavePushSubscription(other.deviceToken, subJson).catch(() => {});

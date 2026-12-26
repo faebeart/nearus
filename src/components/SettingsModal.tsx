@@ -23,7 +23,7 @@ import {
   type Session,
   type SupabaseConfig,
 } from '../types';
-import { getVapidPublicKey, isPushSupported } from '../lib/push';
+import { getPushDebugInfo, getVapidPublicKey, isPushSupported } from '../lib/push';
 import type { PwaInstallState } from '../hooks/usePwaInstall';
 
 interface SettingsModalProps {
@@ -42,7 +42,7 @@ interface SettingsModalProps {
   }) => Promise<void>;
   onStartPlacePicker: () => void;
   onDeletePlace: (placeId: string) => Promise<void>;
-  onTogglePush: () => Promise<void>;
+  onTogglePush: (onStep?: (step: string) => void) => Promise<void>;
   onTestPush: () => Promise<void>;
   onAddCircle: () => void;
   onLeaveCircle: () => Promise<void>;
@@ -77,7 +77,9 @@ export function SettingsModal({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushStep, setPushStep] = useState<string | null>(null);
   const [pushError, setPushError] = useState<string | null>(null);
+  const pushDebug = getPushDebugInfo();
 
   const [sbUrl, setSbUrl] = useState(supabaseConfig?.url ?? '');
   const [sbKey, setSbKey] = useState(supabaseConfig?.anonKey ?? '');
@@ -143,16 +145,30 @@ export function SettingsModal({
 
   const handlePushClick = async () => {
     setPushBusy(true);
+    setPushStep('Starte…');
     setPushError(null);
     try {
-      await onTogglePush();
+      await onTogglePush((step) => setPushStep(step));
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Push-Fehler';
       setPushError(message);
       onToast(message, 'error');
     } finally {
       setPushBusy(false);
+      setPushStep(null);
     }
+  };
+
+  const handleForceReload = async () => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        await reg?.update();
+      }
+    } catch {
+      // Ignore
+    }
+    window.location.reload();
   };
 
   const handleTestPushClick = async () => {
@@ -283,7 +299,7 @@ export function SettingsModal({
                   </div>
                   <div className="helper-text">
                     {pushBusy
-                      ? 'Aktiviere Push-Benachrichtigungen…'
+                      ? pushStep || 'Aktiviere Push-Benachrichtigungen…'
                       : 'Android: 3 Quick-Reply-Buttons direkt in der Mitteilung ohne App zu öffnen. iPhone: öffnet beim Tippen direkt die 1-Tap-Antwortleiste.'}
                   </div>
                 </div>
@@ -308,6 +324,10 @@ export function SettingsModal({
                   <Bell size={14} /> Test-Benachrichtigung senden
                 </button>
               )}
+              <div className="helper-text" style={{ fontSize: '11px', opacity: 0.72 }}>
+                Build v10 · Erlaubnis: {pushDebug.permission} · SW:{' '}
+                {pushDebug.hasSwController ? 'aktiv' : 'lädt'} · Key: {pushDebug.vapidLen} Zeichen
+              </div>
             </>
           )}
         </div>
@@ -561,6 +581,14 @@ export function SettingsModal({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          className="secondary-cta"
+          onClick={() => void handleForceReload()}
+        >
+          App aktualisieren / neu laden (v10)
+        </button>
       </div>
     </div>
   );
