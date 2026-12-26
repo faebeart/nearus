@@ -45,6 +45,7 @@ import { getInviteCodeFromUrl } from './lib/invite';
 import {
   clearPushAuthInSw,
   getExistingPushSubscription,
+  sendLocalTestNotification,
   subscribeToWebPush,
   syncPushAuthToSw,
   unsubscribeFromWebPush,
@@ -795,15 +796,34 @@ export function App() {
     if (pushEnabled) {
       await unsubscribeFromWebPush();
       await rpcSavePushSubscription(session.deviceToken, null);
+      for (const other of sessions) {
+        if (other.mode === 'supabase' && other.circleId !== session.circleId) {
+          void rpcSavePushSubscription(other.deviceToken, null).catch(() => {});
+        }
+      }
       setPushEnabled(false);
       pushToast('Push-Benachrichtigungen deaktiviert', 'info');
     } else {
       const sub = await subscribeToWebPush();
-      await rpcSavePushSubscription(session.deviceToken, sub.toJSON());
+      const subJson = sub.toJSON();
+      await rpcSavePushSubscription(session.deviceToken, subJson);
+      for (const other of sessions) {
+        if (other.mode === 'supabase' && other.circleId !== session.circleId) {
+          void rpcSavePushSubscription(other.deviceToken, subJson).catch(() => {});
+        }
+      }
       await syncPushAuthToSw(configState.config, session.deviceToken);
       setPushEnabled(true);
       pushToast('Push-Benachrichtigungen aktiviert!', 'success');
     }
+  };
+
+  const handleTestPush = async () => {
+    if (session?.mode === 'supabase') {
+      await syncPushAuthToSw(configState.config, session.deviceToken);
+    }
+    await sendLocalTestNotification();
+    pushToast('Test-Mitteilung gesendet!', 'success');
   };
 
   const handleSwitchCircle = (circleId: string) => {
@@ -1209,6 +1229,7 @@ export function App() {
           onStartPlacePicker={handleStartPlacePicker}
           onDeletePlace={handleDeletePlace}
           onTogglePush={handleTogglePush}
+          onTestPush={handleTestPush}
           onAddCircle={() => {
             setShowSettings(false);
             setShowAddCircle(true);

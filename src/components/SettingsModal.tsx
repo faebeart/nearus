@@ -43,6 +43,7 @@ interface SettingsModalProps {
   onStartPlacePicker: () => void;
   onDeletePlace: (placeId: string) => Promise<void>;
   onTogglePush: () => Promise<void>;
+  onTestPush: () => Promise<void>;
   onAddCircle: () => void;
   onLeaveCircle: () => Promise<void>;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
@@ -61,6 +62,7 @@ export function SettingsModal({
   onStartPlacePicker,
   onDeletePlace,
   onTogglePush,
+  onTestPush,
   onAddCircle,
   onLeaveCircle,
   onSaveSupabaseConfig,
@@ -75,6 +77,7 @@ export function SettingsModal({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
 
   const [sbUrl, setSbUrl] = useState(supabaseConfig?.url ?? '');
   const [sbKey, setSbKey] = useState(supabaseConfig?.anonKey ?? '');
@@ -140,10 +143,27 @@ export function SettingsModal({
 
   const handlePushClick = async () => {
     setPushBusy(true);
+    setPushError(null);
     try {
       await onTogglePush();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Push-Fehler', 'error');
+      const message = err instanceof Error ? err.message : 'Push-Fehler';
+      setPushError(message);
+      onToast(message, 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPushClick = async () => {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      await onTestPush();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Test fehlgeschlagen';
+      setPushError(message);
+      onToast(message, 'error');
     } finally {
       setPushBusy(false);
     }
@@ -252,26 +272,43 @@ export function SettingsModal({
               <code>send-push</code> an (Anleitung in der <code>README.md</code>).
             </p>
           ) : (
-            <div className="toggle-row">
-              <div>
-                <div style={{ fontWeight: 650, fontSize: '14.5px' }}>
-                  Wave &amp; Ping Push
+            <>
+              <div className="toggle-row">
+                <div>
+                  <div style={{ fontWeight: 650, fontSize: '14.5px' }}>
+                    Wave &amp; Ping Push{' '}
+                    {pushEnabled && (
+                      <span style={{ color: 'var(--success)', fontSize: '12px' }}>· Aktiv ✓</span>
+                    )}
+                  </div>
+                  <div className="helper-text">
+                    {pushBusy
+                      ? 'Aktiviere Push-Benachrichtigungen…'
+                      : 'Android: 3 Quick-Reply-Buttons direkt in der Mitteilung ohne App zu öffnen. iPhone: öffnet beim Tippen direkt die 1-Tap-Antwortleiste.'}
+                  </div>
                 </div>
-                <div className="helper-text">
-                  Android: 3 Quick-Reply-Buttons direkt in der Mitteilung ohne App zu öffnen.
-                  iPhone: öffnet beim Tippen direkt die 1-Tap-Antwortleiste.
-                </div>
+                <button
+                  type="button"
+                  className={`switch ${pushEnabled ? 'on' : ''}`}
+                  disabled={pushBusy}
+                  onClick={() => void handlePushClick()}
+                  role="switch"
+                  aria-checked={pushEnabled}
+                  aria-label="Push-Benachrichtigungen umschalten"
+                />
               </div>
-              <button
-                type="button"
-                className={`switch ${pushEnabled ? 'on' : ''}`}
-                disabled={pushBusy}
-                onClick={() => void handlePushClick()}
-                role="switch"
-                aria-checked={pushEnabled}
-                aria-label="Push-Benachrichtigungen umschalten"
-              />
-            </div>
+              {pushError && <div className="inline-error">{pushError}</div>}
+              {pushEnabled && (
+                <button
+                  type="button"
+                  className="secondary-cta"
+                  disabled={pushBusy}
+                  onClick={() => void handleTestPushClick()}
+                >
+                  <Bell size={14} /> Test-Benachrichtigung senden
+                </button>
+              )}
+            </>
           )}
         </div>
 
