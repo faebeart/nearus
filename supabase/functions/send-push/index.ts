@@ -231,7 +231,9 @@ Deno.serve(async (req: Request) => {
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')?.replace(/\/+$/, '');
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    const serviceRoleKey =
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')?.trim() ||
+      Deno.env.get('SUPABASE_SECRET_KEY')?.trim();
     const vapidPublicKey = Deno.env.get('VAPID_PUBLIC_KEY')?.trim();
     const vapidPrivateKey = Deno.env.get('VAPID_PRIVATE_KEY')?.trim();
     const vapidSubject = Deno.env.get('VAPID_SUBJECT')?.trim() || 'mailto:nearus@example.com';
@@ -251,11 +253,13 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, sent: false, error: 'Missing required fields' }, 400);
     }
 
-    const dbHeaders = {
+    const dbHeaders: Record<string, string> = {
       apikey: serviceRoleKey,
-      Authorization: `Bearer ${serviceRoleKey}`,
       'Content-Type': 'application/json',
     };
+    if (serviceRoleKey.startsWith('eyJ')) {
+      dbHeaders.Authorization = `Bearer ${serviceRoleKey}`;
+    }
 
     const callerRes = await fetch(
       `${supabaseUrl}/rest/v1/members?select=id,circle_id,display_name&device_token=eq.${encodeURIComponent(
@@ -263,6 +267,13 @@ Deno.serve(async (req: Request) => {
       )}&limit=1`,
       { headers: dbHeaders }
     );
+    if (!callerRes.ok) {
+      const errText = await callerRes.text().catch(() => '');
+      return jsonResponse(
+        { ok: false, sent: false, error: `DB caller lookup failed (${callerRes.status}): ${errText.slice(0, 160)}` },
+        502
+      );
+    }
     const callers = (await callerRes.json()) as Array<{
       id: string;
       circle_id: string;
@@ -270,7 +281,7 @@ Deno.serve(async (req: Request) => {
     }>;
     const caller = callers?.[0];
     if (!caller) {
-      return jsonResponse({ ok: false, sent: false, error: 'Invalid device session' }, 401);
+      return jsonResponse({ ok: false, sent: false, error: 'Invalid device session (bitte Circle neu beitreten)' }, 403);
     }
 
     const targetRes = await fetch(
@@ -279,6 +290,13 @@ Deno.serve(async (req: Request) => {
       )}&circle_id=eq.${encodeURIComponent(caller.circle_id)}&limit=1`,
       { headers: dbHeaders }
     );
+    if (!targetRes.ok) {
+      const errText = await targetRes.text().catch(() => '');
+      return jsonResponse(
+        { ok: false, sent: false, error: `DB target lookup failed (${targetRes.status}): ${errText.slice(0, 160)}` },
+        502
+      );
+    }
     const targets = (await targetRes.json()) as Array<{
       id: string;
       display_name: string;

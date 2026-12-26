@@ -259,6 +259,7 @@ export async function invokeSendPush(
       method: 'POST',
       headers: {
         apikey: config.anonKey,
+        Authorization: `Bearer ${config.anonKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -276,10 +277,13 @@ export async function invokeSendPush(
     } | null;
 
     if (!res.ok) {
+      if (data?.error || data?.message) {
+        return { sent: false, error: `${res.status}: ${data.error || data.message}` };
+      }
       if (res.status === 401) {
         return {
           sent: false,
-          error: '401 Unauthorized — bitte in Supabase bei „send-push“ Verify JWT ausschalten!',
+          error: '401 Unauthorized — bitte in Supabase bei „send-push“ Verify JWT ausschalten & Save changes klicken!',
         };
       }
       if (res.status === 404) {
@@ -290,7 +294,7 @@ export async function invokeSendPush(
       }
       return {
         sent: false,
-        error: data?.error || data?.message || `Edge Function Fehler (${res.status})`,
+        error: `Edge Function Fehler (${res.status})`,
       };
     }
 
