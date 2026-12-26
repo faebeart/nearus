@@ -70,6 +70,9 @@ revoke all on table public.circles from anon, authenticated;
 revoke all on table public.members from anon, authenticated;
 revoke all on table public.places from anon, authenticated;
 
+-- Allow server-side Edge Functions (service_role) to read/update tables
+grant select, insert, update, delete on table public.circles, public.members, public.places to service_role;
+
 -- Helper: hash a normalized invite code with SHA-256
 create or replace function public._hash_invite_code(p_code text)
 returns text
