@@ -217,3 +217,138 @@ describe('multi-circle storage', () => {
     }
   });
 });
+
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  buildVapidAuthHeader,
+  encryptWebPushPayload,
+} from '../lib/webpushCrypto';
+
+describe('web push RFC 8291 & RFC 8292 crypto', () => {
+  it('signs a valid ES256 VAPID Authorization header', async () => {
+    const kp = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+    const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+    const pubB64 = base64UrlEncode(pubRaw);
+    const privB64 = privJwk.d!;
+
+    const header = await buildVapidAuthHeader(
+      'https://fcm.googleapis.com/fcm/send/abc',
+      'test@example.com',
+      pubB64,
+      privB64,
+      1_700_000_000
+    );
+
+    expect(header.startsWith('vapid t=')).toBe(true);
+    expect(header.endsWith(`, k=${pubB64}`)).toBe(true);
+
+    const jwt = header.slice('vapid t='.length, header.indexOf(', k='));
+    const [h, p, s] = jwt.split('.');
+    const sigBuf = base64UrlDecode(s);
+    const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(p))) as {
+      aud: string;
+      sub: string;
+      exp: number;
+    };
+    expect(payload.aud).toBe('https://fcm.googleapis.com');
+    expect(payload.sub).toBe('mailto:test@example.com');
+
+    const ok = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      kp.publicKey,
+      sigBuf.buffer.slice(sigBuf.byteOffset, sigBuf.byteOffset + sigBuf.byteLength) as ArrayBuffer,
+      new TextEncoder().encode(`${h}.${p}`)
+    );
+    expect(ok).toBe(true);
+  });
+
+  it('encrypts an RFC 8291 aes128gcm payload that the receiver can decrypt cleanly', async () => {
+    const uaKp = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const uaPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', uaKp.publicKey));
+    const authSecret = crypto.getRandomValues(new Uint8Array(16));
+    const original = JSON.stringify({ title: '👋 Fabian', body: 'Unterwegs!' });
+
+    const packet = await encryptWebPushPayload(
+      original,
+      base64UrlEncode(uaPubRaw),
+      base64UrlEncode(authSecret)
+    );
+
+    // Parse RFC 8188 header
+    const salt = packet.slice(0, 16);
+    const rs = new DataView(packet.buffer, packet.byteOffset + 16, 4).getUint32(0, false);
+    const idLen = packet[20];
+    expect(rs).toBe(4096);
+    expect(idLen).toBe(65);
+    const asPubRaw = packet.slice(21, 86);
+    const ciphertext = packet.slice(86);
+
+    // Receiver decrypts using its private key + authSecret
+    const asPubKey = await crypto.subtle.importKey(
+      'raw',
+      asPubRaw,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      []
+    );
+    const shared = new Uint8Array(
+      await crypto.subtle.deriveBits({ name: 'ECDH', public: asPubKey }, uaKp.privateKey, 256)
+    );
+    const enc = new TextEncoder();
+    const keyInfo = new Uint8Array(14 + 65 + 65);
+    keyInfo.set(enc.encode('WebPush: info\0'), 0);
+    keyInfo.set(uaPubRaw, 14);
+    keyInfo.set(asPubRaw, 14 + 65);
+
+    const sharedKey = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
+    const ikm = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt: authSecret, info: keyInfo },
+        sharedKey,
+        256
+      )
+    );
+    const ikmKey = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+    const cek = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        {
+          name: 'HKDF',
+          hash: 'SHA-256',
+          salt,
+          info: enc.encode('Content-Encoding: aes128gcm\0'),
+        },
+        ikmKey,
+        128
+      )
+    );
+    const nonce = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        {
+          name: 'HKDF',
+          hash: 'SHA-256',
+          salt,
+          info: enc.encode('Content-Encoding: nonce\0'),
+        },
+        ikmKey,
+        96
+      )
+    );
+
+    const aesKey = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']);
+    const decrypted = new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, tagLength: 128 }, aesKey, ciphertext)
+    );
+    expect(decrypted[decrypted.length - 1]).toBe(0x02);
+    expect(new TextDecoder().decode(decrypted.slice(0, -1))).toBe(original);
+  });
+});

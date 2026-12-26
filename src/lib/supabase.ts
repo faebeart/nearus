@@ -249,11 +249,11 @@ export async function rpcSavePushSubscription(
 export async function invokeSendPush(
   deviceToken: string,
   targetMemberId: string,
-  type: 'wave' | 'ping',
+  type: 'wave' | 'ping' | 'test',
   emoji?: string
-): Promise<boolean> {
+): Promise<{ sent: boolean; error?: string }> {
   const { config } = resolveSupabaseConfig();
-  if (!config) return false;
+  if (!config) return { sent: false, error: 'Supabase nicht konfiguriert' };
   try {
     const res = await fetch(`${config.url}/functions/v1/send-push`, {
       method: 'POST',
@@ -268,11 +268,38 @@ export async function invokeSendPush(
         emoji,
       }),
     });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { sent?: boolean };
-    return Boolean(data.sent);
-  } catch {
-    return false;
+
+    const data = (await res.json().catch(() => null)) as {
+      sent?: boolean;
+      error?: string;
+      message?: string;
+    } | null;
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        return {
+          sent: false,
+          error: '401 Unauthorized — bitte in Supabase bei „send-push“ Verify JWT ausschalten!',
+        };
+      }
+      if (res.status === 404) {
+        return {
+          sent: false,
+          error: '404 — Edge Function „send-push“ nicht gefunden in Supabase.',
+        };
+      }
+      return {
+        sent: false,
+        error: data?.error || data?.message || `Edge Function Fehler (${res.status})`,
+      };
+    }
+
+    return { sent: Boolean(data?.sent), error: data?.error };
+  } catch (err) {
+    return {
+      sent: false,
+      error: err instanceof Error ? err.message : 'Netzwerkfehler beim Aufruf von send-push',
+    };
   }
 }
 

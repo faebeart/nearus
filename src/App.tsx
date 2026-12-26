@@ -45,7 +45,6 @@ import { getInviteCodeFromUrl } from './lib/invite';
 import {
   clearPushAuthInSw,
   getExistingPushSubscription,
-  sendLocalTestNotification,
   subscribeToWebPush,
   syncPushAuthToSw,
   unsubscribeFromWebPush,
@@ -690,8 +689,14 @@ export function App() {
     try {
       await rpcPingMember(session.deviceToken, member.id);
       realtimeRef.current?.notifyRefresh();
-      void invokeSendPush(session.deviceToken, member.id, 'ping');
-      pushToast(`Ping sent to ${member.display_name}`, 'success');
+      const pushRes = await invokeSendPush(session.deviceToken, member.id, 'ping');
+      if (pushRes.sent) {
+        pushToast(`Ping + Push an ${member.display_name} gesendet!`, 'success');
+      } else if (member.has_push && pushRes.error) {
+        pushToast(`Ping gesendet (Push-Fehler: ${pushRes.error})`, 'warning');
+      } else {
+        pushToast(`Ping sent to ${member.display_name}`, 'success');
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to ping member', 'error');
     }
@@ -709,13 +714,14 @@ export function App() {
     try {
       await rpcWaveMember(session.deviceToken, member.id, emoji);
       realtimeRef.current?.notifyRefresh();
-      const pushed = await invokeSendPush(session.deviceToken, member.id, 'wave', emoji);
-      pushToast(
-        pushed
-          ? `${emoji} an ${member.display_name} gesendet (inkl. Push)!`
-          : `${emoji} an ${member.display_name} gesendet!`,
-        'success'
-      );
+      const pushRes = await invokeSendPush(session.deviceToken, member.id, 'wave', emoji);
+      if (pushRes.sent) {
+        pushToast(`${emoji} an ${member.display_name} gesendet (inkl. Push)!`, 'success');
+      } else if (member.has_push && pushRes.error) {
+        pushToast(`${emoji} gesendet — Push-Fehler: ${pushRes.error}`, 'warning');
+      } else {
+        pushToast(`${emoji} an ${member.display_name} gesendet!`, 'success');
+      }
     } catch (err) {
       pushToast(
         err instanceof Error
@@ -830,11 +836,13 @@ export function App() {
   };
 
   const handleTestPush = async () => {
-    if (session?.mode === 'supabase') {
-      await syncPushAuthToSw(configState.config, session.deviceToken);
+    if (!session || session.mode !== 'supabase') return;
+    await syncPushAuthToSw(configState.config, session.deviceToken);
+    const res = await invokeSendPush(session.deviceToken, session.memberId, 'test');
+    if (!res.sent) {
+      throw new Error(res.error || 'Server-Push konnte nicht gesendet werden.');
     }
-    await sendLocalTestNotification();
-    pushToast('Test-Mitteilung gesendet!', 'success');
+    pushToast('Echter Server-Push gesendet! Schau oben in deine Mitteilungen.', 'success');
   };
 
   const handleSwitchCircle = (circleId: string) => {

@@ -321,11 +321,11 @@ export function SettingsModal({
                   disabled={pushBusy}
                   onClick={() => void handleTestPushClick()}
                 >
-                  <Bell size={14} /> Test-Benachrichtigung senden
+                  <Bell size={14} /> Echten Server-Push testen
                 </button>
               )}
               <div className="helper-text" style={{ fontSize: '11px', opacity: 0.72 }}>
-                Build v10 · Erlaubnis: {pushDebug.permission} · SW:{' '}
+                Build v11 · Erlaubnis: {pushDebug.permission} · SW:{' '}
                 {pushDebug.hasSwController ? 'aktiv' : 'lädt'} · Key: {pushDebug.vapidLen} Zeichen
               </div>
             </>
@@ -587,7 +587,7 @@ export function SettingsModal({
           className="secondary-cta"
           onClick={() => void handleForceReload()}
         >
-          App aktualisieren / neu laden (v10)
+          App aktualisieren / neu laden (v11)
         </button>
       </div>
     </div>
