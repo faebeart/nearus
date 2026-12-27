@@ -165,6 +165,9 @@ export function App() {
   const realtimeRef = useRef<CircleRealtimeHandle | null>(null);
   const lastHandledPingRef = useRef<string | null>(null);
   const lastHandledWaveRef = useRef<string | null>(null);
+  const pendingPingRefreshRef = useRef(
+    typeof window !== 'undefined' && window.location.search.includes('ping=1')
+  );
   const lastRouteRef = useRef<{
     mode: RouteMode;
     targetId: string;
@@ -199,11 +202,16 @@ export function App() {
     [members, selectedMemberId]
   );
 
-  // Clean ?quickreply=1 from URL if opened via push notification
+  // Clean ?quickreply=1 / ?ping=1 from URL if opened via push notification
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.search.includes('quickreply=1')) {
+    if (typeof window === 'undefined') return;
+    if (
+      window.location.search.includes('quickreply=1') ||
+      window.location.search.includes('ping=1')
+    ) {
       const params = new URLSearchParams(window.location.search);
       params.delete('quickreply');
+      params.delete('ping');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.origin}${window.location.pathname}${
         nextSearch ? `?${nextSearch}` : ''
@@ -221,10 +229,18 @@ export function App() {
           emoji: event.data.payload?.emoji || '👋',
           from: event.data.payload?.from || 'Dein Circle',
         });
+      } else if (event.data?.type === 'HANDLE_PING') {
+        pendingPingRefreshRef.current = true;
+        pushToast('Standort wird aktualisiert… 📍', 'info');
+        void geo.requestNow(true).then(() => {
+          pendingPingRefreshRef.current = false;
+          pushToast('Aktueller Standort gesendet! ✓', 'success');
+        });
       }
     };
     navigator.serviceWorker.addEventListener('message', handler);
     return () => navigator.serviceWorker.removeEventListener('message', handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Sync push auth details into Service Worker for Android background Quick-Reply
@@ -453,6 +469,17 @@ export function App() {
     enabled: Boolean(session),
     onUpdate: handleLocationUpdate,
   });
+
+  // React to opening the app directly from a Ping push notification (?ping=1)
+  useEffect(() => {
+    if (!session || !pendingPingRefreshRef.current) return;
+    pendingPingRefreshRef.current = false;
+    pushToast('Standort wird aktualisiert… 📍', 'info');
+    void geo.requestNow(true).then(() => {
+      pushToast('Aktueller Standort gesendet! ✓', 'success');
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.circleId]);
 
   // React to incoming pings from a friend
   useEffect(() => {
@@ -697,6 +724,13 @@ export function App() {
       } else {
         pushToast(`Ping sent to ${member.display_name}`, 'success');
       }
+      // Follow-up polls so the sender sees the fresh GPS immediately after reply
+      window.setTimeout(() => {
+        if (document.visibilityState === 'visible') void fetchMembers();
+      }, 4000);
+      window.setTimeout(() => {
+        if (document.visibilityState === 'visible') void fetchMembers();
+      }, 10_000);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to ping member', 'error');
     }

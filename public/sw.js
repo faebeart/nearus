@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nearus-shell-v13';
+const CACHE_NAME = 'nearus-shell-v14';
 const PUSH_AUTH_CACHE = 'nearus-push-auth-v1';
 const PUSH_AUTH_KEY = './__nearus_push_auth__';
 
@@ -142,15 +142,19 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  // Standard notification tap (iOS & Android) — focus app or open directly to quick-reply bar
+  // Standard notification tap (iOS & Android)
+  // Ping notifications immediately refresh & send fresh GPS; Waves open quick-reply
   event.waitUntil(
     (async () => {
-      const targetUrl = new URL('./?quickreply=1', self.registration.scope).href;
+      const isPing = notification.data && notification.data.type === 'ping';
+      const query = isPing ? './?ping=1' : './?quickreply=1';
+      const messageType = isPing ? 'HANDLE_PING' : 'OPEN_QUICK_REPLY';
+      const targetUrl = new URL(query, self.registration.scope).href;
       const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of clientList) {
         if ('focus' in client) {
           await client.focus();
-          client.postMessage({ type: 'OPEN_QUICK_REPLY', payload: notification.data });
+          client.postMessage({ type: messageType, payload: notification.data });
           return;
         }
       }

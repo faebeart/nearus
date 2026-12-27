@@ -331,12 +331,12 @@ Deno.serve(async (req: Request) => {
         ? 'Echter Hintergrund-Push kommt an — teste die Buttons direkt hier!'
         : isWave
           ? 'hat dich angestupst — antworte direkt mit deinem Status'
-          : 'fragt nach deinem aktuellen Standort',
+          : 'fragt nach deinem Standort — kurz antippen zum Aktualisieren',
       tag: isTest ? 'nearus-server-test' : isWave ? `wave-${caller.id}` : `ping-${caller.id}`,
       type: body.type,
       emoji,
       from: caller.display_name,
-      actions: QUICK_REPLY_ACTIONS,
+      actions: isWave || isTest ? QUICK_REPLY_ACTIONS : [],
     });
 
     const authHeader = await buildVapidAuthHeader(
