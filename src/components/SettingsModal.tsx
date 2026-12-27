@@ -372,7 +372,7 @@ export function SettingsModal({
                 </button>
               )}
               <div className="helper-text" style={{ fontSize: '11px', opacity: 0.72 }}>
-                Build v15 · Erlaubnis: {pushDebug.permission} · SW:{' '}
+                Build v16 · Erlaubnis: {pushDebug.permission} · SW:{' '}
                 {pushDebug.hasSwController ? 'aktiv' : 'lädt'} · Key: {pushDebug.vapidLen} Zeichen
               </div>
             </>
@@ -720,7 +720,7 @@ export function SettingsModal({
           className="secondary-cta"
           onClick={() => void handleForceReload()}
         >
-          App aktualisieren / neu laden (v15)
+          App aktualisieren / neu laden (v16)
         </button>
       </div>
     </div>

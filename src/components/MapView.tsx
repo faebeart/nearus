@@ -104,9 +104,14 @@ export function MapView({
     draftLayerRef.current = draftLayer;
 
     const timer = window.setTimeout(() => map.invalidateSize(), 120);
+    const handleViewportResize = () => map.invalidateSize();
+    window.addEventListener('resize', handleViewportResize);
+    window.visualViewport?.addEventListener('resize', handleViewportResize);
 
     return () => {
       window.clearTimeout(timer);
+      window.removeEventListener('resize', handleViewportResize);
+      window.visualViewport?.removeEventListener('resize', handleViewportResize);
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
