@@ -352,3 +352,33 @@ describe('web push RFC 8291 & RFC 8292 crypto', () => {
     expect(new TextDecoder().decode(decrypted.slice(0, -1))).toBe(original);
   });
 });
+
+import {
+  buildOwnTracksConfig,
+  buildOwnTracksDeepLink,
+  buildOwnTracksUrl,
+} from '../lib/owntracks';
+
+describe('owntracks 30-min background sync helpers', () => {
+  it('builds a deduplicated endpoint URL and valid 30-min .otrc deep link', () => {
+    const url = buildOwnTracksUrl('https://demo.supabase.co/', ['tok123456789012345', 'tok123456789012345', 'tok223456789012345']);
+    expect(url).toBe(
+      'https://demo.supabase.co/functions/v1/owntracks-sync?tokens=tok123456789012345%2Ctok223456789012345'
+    );
+
+    const cfg = buildOwnTracksConfig({ url, displayName: 'Fäbe', intervalSec: 1800 });
+    expect(cfg._type).toBe('configuration');
+    expect(cfg.mode).toBe(3);
+    expect(cfg.monitoring).toBe(1);
+    expect(cfg.locatorInterval).toBe(1800);
+    expect(cfg.tid).toBe('FB');
+
+    const link = buildOwnTracksDeepLink(cfg);
+    expect(link.startsWith('owntracks:///config?inline=')).toBe(true);
+    const decoded = JSON.parse(
+      atob(decodeURIComponent(link.slice('owntracks:///config?inline='.length)))
+    ) as typeof cfg;
+    expect(decoded.url).toBe(url);
+    expect(decoded.locatorInterval).toBe(1800);
+  });
+});

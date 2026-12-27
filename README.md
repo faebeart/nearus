@@ -59,6 +59,18 @@ Install it on both phones directly from your browser (**Add to Home Screen**), c
 
 ---
 
+## Optional: Background Updates Every 30 Min (iPhone & Android via OwnTracks)
+
+Both iOS Safari and Android Chrome stop web apps when closed. To keep locations + battery updating silently every ~30 minutes (~1–2 % battery/day) on **both iPhone and Android**:
+
+1. Deploy `supabase/functions/owntracks-sync/index.ts` in **Supabase → Edge Functions** with slug `owntracks-sync` and **Verify JWT = OFF**.
+2. Install the free open-source **OwnTracks** app from Google Play (Android) or the App Store (iPhone).
+3. In NearUs open **Settings → Hintergrund-Tracking (alle 30 Min)** and tap **Direkt in OwnTracks einrichten (1-Tap)** *(or download the `.otrc` file / copy the URL manually)*.
+4. Grant **Location: Always** (iPhone) or **Immer zulassen + disable battery optimization** (Android) for OwnTracks.
+5. Tap **Verbindung testen** in NearUs Settings to confirm it updates cleanly!
+
+---
+
 ## Optional: Background Updates on iPhone (Apple Shortcuts)
 
 iOS Safari pauses web apps when locked or closed. While NearUs always updates live whenever open, you can also keep an iPhone updating automatically in the background for free:

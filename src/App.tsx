@@ -1239,6 +1239,9 @@ export function App() {
       {showSettings && (
         <SettingsModal
           session={session}
+          allSupabaseTokens={sessions
+            .filter((s) => s.mode === 'supabase')
+            .map((s) => s.deviceToken)}
           self={selfMember}
           places={places}
           pushEnabled={pushEnabled}

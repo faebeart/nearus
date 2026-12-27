@@ -5,6 +5,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   EyeOff,
   LogOut,
   MapPin,
@@ -24,10 +25,18 @@ import {
   type SupabaseConfig,
 } from '../types';
 import { getPushDebugInfo, getVapidPublicKey, isPushSupported } from '../lib/push';
+import {
+  buildOwnTracksConfig,
+  buildOwnTracksDeepLink,
+  buildOwnTracksUrl,
+  downloadOwnTracksFile,
+  testOwnTracksEndpoint,
+} from '../lib/owntracks';
 import type { PwaInstallState } from '../hooks/usePwaInstall';
 
 interface SettingsModalProps {
   session: Session;
+  allSupabaseTokens: string[];
   self: CircleMember | undefined;
   places: SavedPlace[];
   pushEnabled: boolean;
@@ -53,6 +62,7 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   session,
+  allSupabaseTokens,
   self,
   places,
   pushEnabled,
@@ -79,7 +89,44 @@ export function SettingsModal({
   const [pushBusy, setPushBusy] = useState(false);
   const [pushStep, setPushStep] = useState<string | null>(null);
   const [pushError, setPushError] = useState<string | null>(null);
+  const [otBusy, setOtBusy] = useState(false);
+  const [otResult, setOtResult] = useState<{ ok: boolean; text: string } | null>(null);
   const pushDebug = getPushDebugInfo();
+
+  const ownTracksUrl =
+    supabaseConfig && allSupabaseTokens.length > 0
+      ? buildOwnTracksUrl(supabaseConfig.url, allSupabaseTokens)
+      : '';
+  const ownTracksConfig = ownTracksUrl
+    ? buildOwnTracksConfig({
+        url: ownTracksUrl,
+        displayName: self?.display_name,
+        intervalSec: 1800,
+      })
+    : null;
+  const ownTracksDeepLink = ownTracksConfig ? buildOwnTracksDeepLink(ownTracksConfig) : '';
+
+  const handleTestOwnTracks = async () => {
+    if (!ownTracksUrl) return;
+    setOtBusy(true);
+    setOtResult(null);
+    try {
+      const lat = self?.lat ?? 47.5596;
+      const lng = self?.lng ?? 7.5886;
+      const res = await testOwnTracksEndpoint(ownTracksUrl, lat, lng);
+      if (res.ok) {
+        const msg = `Verbunden! ${res.updated || 1} Circle aktualisiert.`;
+        setOtResult({ ok: true, text: msg });
+        onToast(msg, 'success');
+      } else {
+        const msg = res.error || 'Test fehlgeschlagen';
+        setOtResult({ ok: false, text: msg });
+        onToast(msg, 'error');
+      }
+    } finally {
+      setOtBusy(false);
+    }
+  };
 
   const [sbUrl, setSbUrl] = useState(supabaseConfig?.url ?? '');
   const [sbKey, setSbKey] = useState(supabaseConfig?.anonKey ?? '');
@@ -325,7 +372,7 @@ export function SettingsModal({
                 </button>
               )}
               <div className="helper-text" style={{ fontSize: '11px', opacity: 0.72 }}>
-                Build v12 · Erlaubnis: {pushDebug.permission} · SW:{' '}
+                Build v13 · Erlaubnis: {pushDebug.permission} · SW:{' '}
                 {pushDebug.hasSwController ? 'aktiv' : 'lädt'} · Key: {pushDebug.vapidLen} Zeichen
               </div>
             </>
@@ -431,70 +478,156 @@ export function SettingsModal({
           )}
         </div>
 
-        {/* iPhone Background Sync via Apple Shortcuts */}
+        {/* 30-Min Background Sync via OwnTracks (Android & iPhone) */}
         <div className="settings-section">
           <h3 className="section-title">
-            <Zap size={13} /> iPhone Background Sync (Shortcuts)
+            <Zap size={13} /> Hintergrund-Tracking (alle 30 Min)
           </h3>
           <p className="helper-text">
-            iOS pauses web apps in the background. To update your iPhone location
-            automatically (e.g. when leaving home or charging), add a free Apple Shortcut
-            with <strong>Get Current Location</strong> &rarr; <strong>Get Contents of URL</strong>{' '}
-            (POST JSON):
+            Weil Browser geschlossene Web-Apps stoppen, nutzt NearUs die kostenlose
+            Open-Source-App <strong>OwnTracks</strong> (~1–2 % Akku/Tag) — läuft auf{' '}
+            <strong>iPhone &amp; Android</strong> leise im Hintergrund und schickt GPS + Akku
+            alle 30 Min direkt in all deine Circles.
           </p>
 
-          <div>
-            <div className="field-label" style={{ marginBottom: '4px' }}>
-              <span>Endpoint URL</span>
-              <button
-                type="button"
-                className="text-btn"
-                style={{ fontSize: '11.5px', padding: 0 }}
-                onClick={() => void copy('endpoint', shortcutEndpoint, 'Endpoint URL')}
-              >
-                {copiedKey === 'endpoint' ? <Check size={12} /> : <Copy size={12} />} Copy
-              </button>
-            </div>
-            <pre className="code-block">{shortcutEndpoint}</pre>
+          <div className="detail-actions">
+            <a
+              className="action-btn"
+              href="https://play.google.com/store/apps/details?id=org.owntracks.android"
+              target="_blank"
+              rel="noreferrer"
+              style={{ fontSize: '12.5px', padding: '9px 10px' }}
+            >
+              <ExternalLink size={14} /> Android (Play)
+            </a>
+            <a
+              className="action-btn"
+              href="https://apps.apple.com/app/owntracks/id692424691"
+              target="_blank"
+              rel="noreferrer"
+              style={{ fontSize: '12.5px', padding: '9px 10px' }}
+            >
+              <ExternalLink size={14} /> iPhone (App Store)
+            </a>
           </div>
 
-          <div>
-            <div className="field-label" style={{ marginBottom: '4px' }}>
-              <span>Headers</span>
-              <button
-                type="button"
-                className="text-btn"
-                style={{ fontSize: '11.5px', padding: 0 }}
-                onClick={() =>
-                  void copy(
-                    'apikey',
-                    supabaseConfig?.anonKey ?? 'YOUR_SUPABASE_ANON_KEY',
-                    'API key'
-                  )
-                }
-              >
-                {copiedKey === 'apikey' ? <Check size={12} /> : <Copy size={12} />} Copy key
-              </button>
-            </div>
-            <pre className="code-block">
-              {`apikey: ${supabaseConfig?.anonKey ? supabaseConfig.anonKey.slice(0, 22) + '…' : 'YOUR_SUPABASE_ANON_KEY'}\nContent-Type: application/json`}
-            </pre>
-          </div>
+          {session.mode === 'demo' || !ownTracksConfig ? (
+            <p className="helper-text">
+              Verfügbar, sobald du in einem Live-Circle (Supabase) bist.
+            </p>
+          ) : (
+            <>
+              <a className="action-btn primary" href={ownTracksDeepLink}>
+                <Zap size={15} /> Direkt in OwnTracks einrichten (1-Tap)
+              </a>
 
-          <div>
-            <div className="field-label" style={{ marginBottom: '4px' }}>
-              <span>JSON Body (replace Latitude / Longitude with Shortcut variables)</span>
+              <div className="detail-actions">
+                <button
+                  type="button"
+                  className="action-btn"
+                  style={{ fontSize: '12.5px', padding: '9px 10px' }}
+                  onClick={() => {
+                    downloadOwnTracksFile(ownTracksConfig);
+                    onToast('nearus-owntracks.otrc heruntergeladen!', 'success');
+                  }}
+                >
+                  <Download size={14} /> Config (.otrc)
+                </button>
+                <button
+                  type="button"
+                  className="action-btn"
+                  style={{ fontSize: '12.5px', padding: '9px 10px' }}
+                  onClick={() => void copy('ot-url', ownTracksUrl, 'OwnTracks URL')}
+                >
+                  {copiedKey === 'ot-url' ? <Check size={14} /> : <Copy size={14} />} URL kopieren
+                </button>
+              </div>
+
               <button
                 type="button"
-                className="text-btn"
-                style={{ fontSize: '11.5px', padding: 0 }}
-                onClick={() => void copy('body', shortcutBody, 'Shortcut JSON body')}
+                className="secondary-cta"
+                disabled={otBusy}
+                onClick={() => void handleTestOwnTracks()}
               >
-                {copiedKey === 'body' ? <Check size={12} /> : <Copy size={12} />} Copy
+                {otBusy ? 'Teste Verbindung…' : 'Verbindung testen'}
               </button>
+
+              {otResult && (
+                <div
+                  className={otResult.ok ? 'home-picked-pill' : 'inline-error'}
+                  style={{ fontSize: '12px' }}
+                >
+                  {otResult.ok ? `✓ ${otResult.text}` : otResult.text}
+                </div>
+              )}
+
+              <p className="helper-text" style={{ fontSize: '11.5px' }}>
+                In OwnTracks erlauben: <strong>iPhone</strong> → Standort „Immer“.{' '}
+                <strong>Android</strong> → Standort „Immer zulassen“ + Akku-Optimierung aus.
+              </p>
+            </>
+          )}
+
+          <details style={{ marginTop: '4px' }}>
+            <summary
+              className="helper-text"
+              style={{ cursor: 'pointer', fontWeight: 650, color: 'var(--accent)' }}
+            >
+              Alternative ohne Extra-App: Apple Shortcuts (iPhone)
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+              <div>
+                <div className="field-label" style={{ marginBottom: '4px' }}>
+                  <span>Endpoint URL</span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    style={{ fontSize: '11.5px', padding: 0 }}
+                    onClick={() => void copy('endpoint', shortcutEndpoint, 'Endpoint URL')}
+                  >
+                    {copiedKey === 'endpoint' ? <Check size={12} /> : <Copy size={12} />} Copy
+                  </button>
+                </div>
+                <pre className="code-block">{shortcutEndpoint}</pre>
+              </div>
+              <div>
+                <div className="field-label" style={{ marginBottom: '4px' }}>
+                  <span>Headers</span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    style={{ fontSize: '11.5px', padding: 0 }}
+                    onClick={() =>
+                      void copy(
+                        'apikey',
+                        supabaseConfig?.anonKey ?? 'YOUR_SUPABASE_ANON_KEY',
+                        'API key'
+                      )
+                    }
+                  >
+                    {copiedKey === 'apikey' ? <Check size={12} /> : <Copy size={12} />} Copy key
+                  </button>
+                </div>
+                <pre className="code-block">
+                  {`apikey: ${supabaseConfig?.anonKey ? supabaseConfig.anonKey.slice(0, 22) + '…' : 'YOUR_SUPABASE_ANON_KEY'}\nContent-Type: application/json`}
+                </pre>
+              </div>
+              <div>
+                <div className="field-label" style={{ marginBottom: '4px' }}>
+                  <span>JSON Body</span>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    style={{ fontSize: '11.5px', padding: 0 }}
+                    onClick={() => void copy('body', shortcutBody, 'Shortcut JSON body')}
+                  >
+                    {copiedKey === 'body' ? <Check size={12} /> : <Copy size={12} />} Copy
+                  </button>
+                </div>
+                <pre className="code-block">{shortcutBody}</pre>
+              </div>
             </div>
-            <pre className="code-block">{shortcutBody}</pre>
-          </div>
+          </details>
         </div>
 
         {/* Supabase Backend Info */}
@@ -587,7 +720,7 @@ export function SettingsModal({
           className="secondary-cta"
           onClick={() => void handleForceReload()}
         >
-          App aktualisieren / neu laden (v12)
+          App aktualisieren / neu laden (v13)
         </button>
       </div>
     </div>
