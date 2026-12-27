@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nearus-shell-v14';
+const CACHE_NAME = 'nearus-shell-v15';
 const PUSH_AUTH_CACHE = 'nearus-push-auth-v1';
 const PUSH_AUTH_KEY = './__nearus_push_auth__';
 
@@ -9,6 +9,7 @@ const STATIC_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
+  './icons/badge-96.png',
   './icons/icon.svg',
 ];
 
@@ -84,7 +85,7 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: './icons/icon-192.png',
-      badge: './icons/icon-192.png',
+      badge: './icons/badge-96.png',
       tag: payload.tag || 'nearus-wave',
       renotify: true,
       vibrate: [100, 50, 120],
@@ -130,7 +131,7 @@ self.addEventListener('notificationclick', (event) => {
           await self.registration.showNotification('Status gesendet', {
             body: statusText,
             icon: './icons/icon-192.png',
-            badge: './icons/icon-192.png',
+            badge: './icons/badge-96.png',
             tag: 'nearus-status-confirm',
             silent: true,
           });

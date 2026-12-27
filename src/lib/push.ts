@@ -237,7 +237,7 @@ export async function sendLocalTestNotification(): Promise<void> {
   await reg.showNotification('👋 NearUs Test', {
     body: 'Push funktioniert! Probiere die Quick-Reply-Buttons direkt hier aus.',
     icon: './icons/icon-192.png',
-    badge: './icons/icon-192.png',
+    badge: './icons/badge-96.png',
     tag: 'nearus-test',
     actions: [
       { action: 'status:Unterwegs 🚶', title: '🚶 Unterwegs' },
